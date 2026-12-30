@@ -2,9 +2,10 @@
 
 use crate::album::{Album, Set, Titled};
 use crate::apply::{self, Job, Outcome, Program, Progress};
-use crate::art::{Kind, Picture};
+use crate::art::{self, Kind, Picture};
 use crate::backup;
 use crate::control::SteamControl;
+use crate::live::Shown;
 use crate::plan::{Options, Plan};
 use crate::scan::ScanResult;
 use crate::steam::Steam;
@@ -29,6 +30,8 @@ pub struct Done {
     pub outcome: Option<Outcome>,
     /// How many games got new pictures.
     pub pictures: usize,
+    /// Whether Steam shows them already. If not, it does after its next start.
+    pub shown: bool,
 }
 
 impl Cove<'_> {
@@ -64,6 +67,21 @@ impl Cove<'_> {
         self.album.place(self.steam, self.user, &sets)
     }
 
+    /// Asks a running Steam to show the pictures of these games now, and tells whether it did.
+    pub fn show(&self, games: &[Titled]) -> bool {
+        let running = self.control.state().is_ok_and(|s| s.steam_running);
+        let shown: Vec<Shown> = games
+            .iter()
+            .flat_map(|g| {
+                [Kind::Cover, Kind::Wide, Kind::Hero, Kind::Logo].into_iter().filter_map(|kind| {
+                    let file = art::in_steam(self.steam, self.user, g.app_id, kind)?;
+                    Some(Shown { app_id: g.app_id, title: g.title.clone(), kind, file })
+                })
+            })
+            .collect();
+        running && !shown.is_empty() && self.control.show(&shown).is_ok()
+    }
+
     /// Writes a plan the user agreed to. Missing pictures never stop it.
     pub fn apply(&self, scans: &[ScanResult], options: &Options, plan: &Plan, progress: Progress) -> Result<Done> {
         if !plan.problems.is_empty() {
@@ -72,17 +90,18 @@ impl Cove<'_> {
         if !plan.changes.is_empty() {
             apply::check_ready(self.control)?;
         }
-        if !self.wanting(plan).is_empty() {
+        let games = self.wanting(plan);
+        if !games.is_empty() {
             progress("Finding pictures");
         }
         // In place before Steam starts again, so that it shows them right away.
         let pictures = self.illustrate(plan, &|_, _| {}).unwrap_or(0);
         if plan.changes.is_empty() {
-            return Ok(Done { outcome: None, pictures });
+            return Ok(Done { outcome: None, pictures, shown: pictures > 0 && self.show(&games) });
         }
         let result = self.with_job(scans, options, |job| apply::apply(job, plan, self.control, progress));
         let _ = self.album.tidy(self.steam, self.user);
-        result.map(|outcome| Done { outcome: Some(outcome), pictures })
+        result.map(|outcome| Done { outcome: Some(outcome), pictures, shown: true })
     }
 
     pub fn undo(&self, progress: Progress) -> Result<Outcome> {

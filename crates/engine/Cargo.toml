@@ -9,12 +9,14 @@ publish.workspace = true
 
 [dependencies]
 ab_glyph.workspace = true
+base64.workspace = true
 image.workspace = true
 machinecove-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 minisign-verify.workspace = true
 sha2.workspace = true
+tungstenite.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]

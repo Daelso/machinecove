@@ -6,6 +6,7 @@ use machinecove_engine::backup;
 use machinecove_engine::control::{Mode, State, SteamControl};
 use machinecove_engine::cove::Cove;
 use machinecove_engine::library::Library;
+use machinecove_engine::live::Shown;
 use machinecove_engine::plan::Options;
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
 use machinecove_engine::steam::Steam;
@@ -23,6 +24,8 @@ struct Pretend {
     running: Cell<bool>,
     game: bool,
     closes: bool,
+    /// Whether it shows pictures without a new start.
+    listens: bool,
     /// Runs while Steam closes, because that is when the real one rewrites its files.
     on_close: RefCell<Option<Box<dyn FnOnce()>>>,
     log: RefCell<Vec<&'static str>>,
@@ -35,6 +38,7 @@ impl Pretend {
             running: Cell::new(true),
             game: false,
             closes: true,
+            listens: true,
             on_close: RefCell::new(None),
             log: RefCell::new(Vec::new()),
         }
@@ -42,6 +46,11 @@ impl Pretend {
 }
 
 impl SteamControl for Pretend {
+    fn show(&self, pictures: &[Shown]) -> Result<()> {
+        assert!(pictures.iter().all(|p| p.file.is_file()));
+        self.log.borrow_mut().push("show");
+        if self.listens { Ok(()) } else { Err(Error::new("closed")) }
+    }
     fn state(&self) -> Result<State> {
         Ok(State { mode: self.mode, steam_running: self.running.get(), game_running: self.game })
     }
@@ -390,10 +399,10 @@ fn a_game_gets_its_pictures_with_the_shortcut_and_loses_them_with_undo() {
     fs::remove_dir_all(&grid).unwrap();
     let plan = cove.preview(&w.scans, &w.options).unwrap();
     assert_eq!((plan.changes.len(), cove.wanting(&plan).len()), (0, done.pictures));
-    let log = steam.log.borrow().len();
+    steam.log.borrow_mut().clear();
     let again = cove.apply(&w.scans, &w.options, &plan, &mut |_| {}).unwrap();
     assert!(again.outcome.is_none() && again.pictures == done.pictures);
-    assert_eq!(steam.log.borrow().len(), log);
+    assert_eq!(*steam.log.borrow(), ["show"]);
 
     cove.undo(&mut |_| {}).unwrap();
     assert_eq!(count(), 0);
@@ -431,4 +440,27 @@ fn machinecove_can_put_itself_in_steam_with_its_own_pictures() {
     assert!(grid.join(format!("{id}p.png")).is_file(), "a second try must not take the pictures away");
     cove.undo(&mut |_| {}).unwrap();
     assert_eq!(fs::read_dir(&grid).unwrap().count(), 0);
+}
+
+#[test]
+fn a_running_steam_is_asked_to_show_missing_covers_at_once() {
+    for (listens, running) in [(true, true), (false, true), (true, false)] {
+        let w = World::new();
+        let steam = Pretend { listens, ..Pretend::new() };
+        let data = w.library.parent().unwrap();
+        let album = Album::new(data, &w.dir.path().join("cache"));
+        let cove = Cove { steam: &w.steam, user: RECENT_USER, data, album: &album, web: &NoInternet, control: &steam };
+        let (scans, options) = (&w.scans, &w.options);
+        let plan = cove.preview(scans, options).unwrap();
+        cove.apply(scans, options, &plan, &mut |_| {}).unwrap();
+        fs::remove_dir_all(w.steam.shortcuts_path(RECENT_USER).with_file_name("grid")).unwrap();
+        steam.running.set(running);
+        steam.log.borrow_mut().clear();
+        let plan = cove.preview(scans, options).unwrap();
+        let done = cove.apply(scans, options, &plan, &mut |_| {}).unwrap();
+        assert!(done.outcome.is_none() && done.pictures > 0);
+        assert_eq!(done.shown, listens && running);
+        let asked: &[&str] = if running { &["show"] } else { &[] };
+        assert_eq!(*steam.log.borrow(), asked, "Steam must not be closed for a cover");
+    }
 }

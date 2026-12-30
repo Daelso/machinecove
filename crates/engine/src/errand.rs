@@ -6,6 +6,7 @@ use crate::apply::{Outcome, Restart};
 use crate::control::{LinuxSteam, State, SteamControl, on_path};
 use crate::cove::{Cove, library};
 use crate::library::Library;
+use crate::live::Shown;
 use crate::scan::{ScanOptions, scan};
 use crate::settings::Settings;
 use crate::trip::{Session, trip};
@@ -146,7 +147,10 @@ pub fn perform(cove: &Cove, settings: &Settings, errand: &Errand, progress: &mut
                 ));
             }
             let done = cove.apply(&scans, &options, &plan, progress)?;
-            Ok(done.outcome.as_ref().map_or_else(|| pictures(done.pictures), |o| told(plan.changes.len(), o)))
+            Ok(done
+                .outcome
+                .as_ref()
+                .map_or_else(|| pictures(done.pictures, done.shown), |o| told(plan.changes.len(), o)))
         }
         Errand::Undo => Ok(format!("The last change was taken back.{}", restarted(&cove.undo(progress)?))),
         Errand::AddSelf => {
@@ -168,10 +172,12 @@ fn restarted(outcome: &Outcome) -> String {
     }
 }
 
-fn pictures(count: usize) -> String {
+pub fn pictures(count: usize, shown: bool) -> String {
     match count {
         0 => "Steam already has every cover.".into(),
+        1 if shown => "1 game got its cover.".into(),
         1 => "1 game got its cover. Steam shows it after its next start.".into(),
+        n if shown => format!("{n} games got their covers."),
         n => format!("{n} games got their covers. Steam shows them after its next start."),
     }
 }
@@ -184,6 +190,10 @@ struct Returning<'a> {
 }
 
 impl SteamControl for Returning<'_> {
+    fn show(&self, pictures: &[Shown]) -> Result<()> {
+        self.real.show(pictures)
+    }
+
     fn state(&self) -> Result<State> {
         let state = self.real.state()?;
         Ok(State { steam_running: state.steam_running || self.started.get(), ..state })

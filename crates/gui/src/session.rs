@@ -269,27 +269,28 @@ impl Core {
 
     fn run(&mut self, errand: &Errand, news: &dyn Fn(News)) -> Result<()> {
         let say = |text: &str| news(News::Busy(Some(text.into())));
-        let (gaming, wait_for_pictures) = self.with_cove(|core, cove| {
+        let (gaming, pictures) = self.with_cove(|core, cove| {
             let state = cove.control.state()?;
-            let mut only_pictures = false;
+            let mut only_pictures = None;
             if let Errand::Apply(_) = errand {
                 // Here, where progress can be shown. The files are safe to add while Steam runs.
                 let plan = cove.preview(&core.scans, &core.settings.options())?;
-                if !cove.wanting(&plan).is_empty() {
+                let games = cove.wanting(&plan);
+                let mut count = 0;
+                if !games.is_empty() {
                     say("Finding covers");
-                    cove.illustrate(&plan, &|_, _| {})?;
+                    count = cove.illustrate(&plan, &|_, _| {})?;
                 }
-                only_pictures = plan.changes.is_empty();
+                if plan.changes.is_empty() {
+                    only_pictures = Some(errand::pictures(count, count > 0 && cove.show(&games)));
+                }
             }
             Ok((state.mode == Mode::Gaming, only_pictures))
         })?;
-        if wait_for_pictures {
+        if let Some(text) = pictures {
             news(News::Busy(None));
             news(News::View(Box::new(self.view()?)));
-            news(News::Note {
-                title: "Covers added".into(),
-                text: "Steam shows new covers after its next start.".into(),
-            });
+            news(News::Note { title: "Done".into(), text });
             return Ok(());
         }
         if gaming || here::started_by_steam() {

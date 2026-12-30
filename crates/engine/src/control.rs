@@ -1,5 +1,6 @@
 //! Closing and starting Steam, and noticing when it must be left alone.
 
+use crate::live::{self, Shown};
 use crate::{Error, Result};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -28,6 +29,8 @@ pub trait SteamControl {
     fn ask_to_close(&self) -> Result<()>;
     fn start(&self) -> Result<()>;
     fn wait(&self, time: Duration);
+    /// Makes a running Steam use pictures at once. Fails if this Steam does not offer that.
+    fn show(&self, pictures: &[Shown]) -> Result<()>;
 }
 
 /// The real Steam on this computer.
@@ -144,6 +147,10 @@ impl SteamControl for LinuxSteam {
 
     fn wait(&self, time: Duration) {
         std::thread::sleep(time);
+    }
+
+    fn show(&self, pictures: &[Shown]) -> Result<()> {
+        live::show(live::PORT, pictures)
     }
 }
 

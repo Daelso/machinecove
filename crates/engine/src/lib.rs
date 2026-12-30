@@ -14,6 +14,7 @@ pub mod error;
 mod files;
 pub mod here;
 pub mod library;
+pub mod live;
 pub mod plan;
 pub mod scan;
 pub mod settings;

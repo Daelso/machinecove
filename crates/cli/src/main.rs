@@ -297,6 +297,7 @@ fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool, yes: bool) -> 
     }
     match &done.outcome {
         Some(outcome) => finish(outcome),
+        None if done.shown => say!("Steam shows them now."),
         None => say!("Steam shows new covers after its next start."),
     }
     Ok(())

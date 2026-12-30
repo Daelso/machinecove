@@ -231,7 +231,7 @@ fn existing(grid: &Path, name: &str) -> Option<PathBuf> {
         .find(|p| p.symlink_metadata().is_ok())
 }
 
-fn extension(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn extension(bytes: &[u8]) -> Option<&'static str> {
     match image::guess_format(bytes).ok()? {
         image::ImageFormat::Jpeg => Some("jpg"),
         image::ImageFormat::Png => Some("png"),
