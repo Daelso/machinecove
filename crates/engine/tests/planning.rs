@@ -194,6 +194,28 @@ fn taking_over_keeps_the_id_and_name_and_sets_proton() {
 }
 
 #[test]
+fn taking_over_replaces_steams_default_name_but_keeps_the_id_and_proton() {
+    let mut w = World::new();
+    let exe = format!("\"{}\"", w.games.join(FFR).join("FFRS.exe").display());
+    let entry = ForeignShortcut { app_id: 0x9999_0001, name: "FFRS.exe".into(), exe, ..Default::default() };
+    fs::write(w.fake.shortcuts(RECENT_USER), kit::shortcuts_file(&[entry])).unwrap();
+    // A version that is no longer installed is still the user's choice, and must not stop the plan.
+    let config =
+        compat::set_tools(&fs::read(w.fake.config()).unwrap(), &[(0x9999_0001, Some("GE-Proton7-1"))]).unwrap();
+    fs::write(w.fake.config(), &config).unwrap();
+    w.options.take_over = TakeOver::All;
+    let plan = w.apply();
+    assert!(
+        matches!(plan.changes.as_slice(), [Change::TakeOver { .. }, Change::Update { to, .. }] if to == FFR),
+        "{:#?}",
+        plan.changes
+    );
+    assert_eq!(w.named(FFR)[0].app_id, 0x9999_0001);
+    assert_eq!(fs::read(w.fake.config()).unwrap(), config);
+    assert_eq!(w.plan().changes, vec![]);
+}
+
+#[test]
 fn arguments_in_a_hand_made_shortcut_survive_rescans_and_moves() {
     let mut w = World::new();
     let folder = w.games.join(FFR);

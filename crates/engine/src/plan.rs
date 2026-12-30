@@ -401,13 +401,9 @@ impl Planner<'_> {
             },
         );
         let exe = PathBuf::from(unquote(&shortcut.exe));
-        let now = self.mapping.get(&app_id.to_string()).cloned();
         self.changes.push(Change::TakeOver { app_id, title: shortcut.name.clone(), exe: shortcut.exe.clone() });
-        if now.is_none() {
-            let to = self.default_tool.clone();
-            self.tool_edits.push((app_id, Some(to.clone())));
-            self.changes.push(Change::SetTool { app_id, title: shortcut.name.clone(), from: None, to });
-        }
+        // Steam names a new shortcut after its file. That is not a name anyone chose.
+        let has_default_name = exe.file_name().is_some_and(|f| f.eq_ignore_ascii_case(shortcut.name.as_str()));
         self.library.games.push(Game {
             app_id,
             place: found.place.clone(),
@@ -416,15 +412,16 @@ impl Planner<'_> {
             product: found.product.clone(),
             title: found.title.text.clone(),
             launch_options: shortcut.launch_options.clone(),
-            // What the user set up by hand counts as their choice.
-            title_edit: Some(shortcut.name.clone()),
+            // What the user set up by hand counts as their choice. A Proton version they picked is kept
+            // too, because it was not written by MachineCove.
+            title_edit: (!has_default_name).then(|| shortcut.name.clone()),
             exe_edit: Some(exe),
-            tool_written: Some(now.clone().unwrap_or_else(|| self.default_tool.clone())),
-            tool_edit: now,
+            tool_edit: None,
+            tool_written: None,
             excluded: false,
             written,
         });
-        Ok(())
+        self.update(self.library.games.len() - 1, shortcut)
     }
 
     fn handle_missing(&mut self, scans: &[ScanResult]) {
