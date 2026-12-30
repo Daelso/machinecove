@@ -11,9 +11,13 @@ publish.workspace = true
 machinecove-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+minisign-verify.workspace = true
+sha2.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 machinecove-testkit.workspace = true
+minisign.workspace = true
 tempfile.workspace = true
 
 [lints]

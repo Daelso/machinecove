@@ -1,0 +1,313 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use machinecove_engine::apply::{Job, Restart, apply, undo, whole_files};
+use machinecove_engine::backup;
+use machinecove_engine::control::{Mode, State, SteamControl};
+use machinecove_engine::library::Library;
+use machinecove_engine::plan::Options;
+use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
+use machinecove_engine::steam::Steam;
+use machinecove_engine::{Error, Result};
+use machinecove_testkit::{self as kit, FakeExe, FakeSteam, RECENT_USER, write};
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// A pretend Steam that can be told to misbehave.
+struct Pretend {
+    mode: Mode,
+    running: Cell<bool>,
+    game: bool,
+    closes: bool,
+    /// Runs while Steam closes, because that is when the real one rewrites its files.
+    on_close: RefCell<Option<Box<dyn FnOnce()>>>,
+    log: RefCell<Vec<&'static str>>,
+}
+
+impl Pretend {
+    fn new() -> Self {
+        Self {
+            mode: Mode::Desktop,
+            running: Cell::new(true),
+            game: false,
+            closes: true,
+            on_close: RefCell::new(None),
+            log: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl SteamControl for Pretend {
+    fn state(&self) -> Result<State> {
+        Ok(State { mode: self.mode, steam_running: self.running.get(), game_running: self.game })
+    }
+    fn ask_to_close(&self) -> Result<()> {
+        self.log.borrow_mut().push("close");
+        if self.closes {
+            if let Some(f) = self.on_close.borrow_mut().take() {
+                f();
+            }
+            self.running.set(false);
+        }
+        Ok(())
+    }
+    fn start(&self) -> Result<()> {
+        self.log.borrow_mut().push("start");
+        self.running.set(true);
+        Ok(())
+    }
+    fn wait(&self, _: Duration) {}
+}
+
+struct World {
+    dir: tempfile::TempDir,
+    fake: FakeSteam,
+    steam: Steam,
+    scans: Vec<ScanResult>,
+    library: PathBuf,
+    backups: PathBuf,
+    options: Options,
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        kit::ffrs(&dir.path().join("Games")).unwrap();
+        let fake = FakeSteam::create(&dir.path().join("Steam")).unwrap();
+        let steam = Steam::open(&fake.root).unwrap();
+        let data = dir.path().join("data");
+        let mut w = Self {
+            fake,
+            steam,
+            scans: vec![],
+            library: data.join("library.json"),
+            backups: data.join("backups"),
+            options: Options::default(),
+            dir,
+        };
+        w.rescan();
+        w
+    }
+
+    fn rescan(&mut self) {
+        self.scans = scan(&[self.dir.path().join("Games")], &ScanOptions { settle: Duration::ZERO });
+    }
+
+    fn job(&self) -> Job<'_> {
+        Job {
+            steam: &self.steam,
+            user: RECENT_USER,
+            library: &self.library,
+            backups: &self.backups,
+            scans: &self.scans,
+            options: &self.options,
+        }
+    }
+
+    fn apply(&self, control: &Pretend) -> Result<machinecove_engine::apply::Outcome> {
+        let plan = self.job().preview()?;
+        apply(&self.job(), &plan, control, &mut |_| {})
+    }
+
+    fn files(&self) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>) {
+        (
+            fs::read(self.fake.shortcuts(RECENT_USER)).unwrap(),
+            fs::read(self.fake.config()).unwrap(),
+            fs::read(&self.library).ok(),
+        )
+    }
+}
+
+fn message(r: Result<machinecove_engine::apply::Outcome>) -> String {
+    match r {
+        Ok(_) => panic!("should have been refused"),
+        Err(Error(m)) => m,
+    }
+}
+
+#[test]
+fn apply_closes_steam_writes_what_was_shown_and_starts_it_again() {
+    let w = World::new();
+    let plan = w.job().preview().unwrap();
+    let steam = Pretend::new();
+    let done = apply(&w.job(), &plan, &steam, &mut |_| {}).unwrap();
+    assert_eq!(*steam.log.borrow(), vec!["close", "start"]);
+    assert_eq!(done.restart, Restart::Started);
+    let (shortcuts, config, library) = w.files();
+    assert_eq!(shortcuts, plan.shortcuts.after);
+    assert_eq!(config, plan.config.after);
+    assert_eq!(Library::load(&w.library).unwrap(), plan.library);
+    assert!(library.is_some());
+    assert_eq!(w.job().preview().unwrap().changes, vec![]);
+}
+
+#[test]
+fn steam_that_was_not_running_stays_closed() {
+    let w = World::new();
+    let steam = Pretend::new();
+    steam.running.set(false);
+    assert_eq!(w.apply(&steam).unwrap().restart, Restart::WasNotRunning);
+    assert!(steam.log.borrow().is_empty());
+}
+
+#[test]
+fn gaming_mode_a_running_game_and_a_missing_proton_refuse_before_closing_steam() {
+    let mut w = World::new();
+    let before = w.files();
+    let gaming = Pretend { mode: Mode::Gaming, ..Pretend::new() };
+    assert!(message(w.apply(&gaming)).contains("Desktop Mode"));
+    let playing = Pretend { game: true, ..Pretend::new() };
+    assert!(message(w.apply(&playing)).contains("game is running"));
+    w.options.tool = "proton_9".into();
+    let steam = Pretend::new();
+    assert!(message(w.apply(&steam)).contains("not installed"));
+    for s in [&gaming, &playing, &steam] {
+        assert!(s.log.borrow().is_empty());
+    }
+    assert_eq!(w.files(), before);
+}
+
+#[test]
+fn steam_that_will_not_close_means_nothing_is_written() {
+    let w = World::new();
+    let before = w.files();
+    let stuck = Pretend { closes: false, ..Pretend::new() };
+    assert!(message(w.apply(&stuck)).contains("did not close"));
+    assert_eq!(w.files(), before);
+    assert!(!w.backups.exists());
+}
+
+#[test]
+fn what_steam_saves_while_closing_is_kept() {
+    let w = World::new();
+    let steam = Pretend::new();
+    let path = w.fake.shortcuts(RECENT_USER);
+    let mut entries = kit::awkward_shortcuts();
+    entries[0].last_play_time = 1_800_000_000;
+    let newer = kit::shortcuts_file(&entries);
+    let written = newer.clone();
+    *steam.on_close.borrow_mut() = Some(Box::new(move || fs::write(path, written).unwrap()));
+    w.apply(&steam).unwrap();
+    let now = w.files().0;
+    assert_eq!(now[..newer.len() - 2], newer[..newer.len() - 2]);
+}
+
+#[test]
+fn a_different_plan_after_closing_is_not_written_unseen() {
+    let w = World::new();
+    let steam = Pretend::new();
+    let path = w.fake.shortcuts(RECENT_USER);
+    let exe = w.dir.path().join("Games/FINAL FANTASY RESONANCE/FFRS.exe");
+    let mut entries = kit::awkward_shortcuts();
+    entries.push(kit::ForeignShortcut {
+        app_id: 9,
+        name: "x".into(),
+        exe: format!("\"{}\"", exe.display()),
+        ..Default::default()
+    });
+    let theirs = kit::shortcuts_file(&entries);
+    let copy = theirs.clone();
+    *steam.on_close.borrow_mut() = Some(Box::new(move || fs::write(path, copy).unwrap()));
+    assert!(message(w.apply(&steam)).contains("run it again"));
+    assert_eq!(w.files().0, theirs);
+    assert_eq!(*steam.log.borrow(), vec!["close", "start"], "Steam must come back after a refusal");
+}
+
+#[test]
+fn a_file_damaged_while_closing_stops_the_write_and_steam_comes_back() {
+    let w = World::new();
+    let steam = Pretend::new();
+    let path = w.fake.config();
+    *steam.on_close.borrow_mut() = Some(Box::new(move || fs::write(path, "\"broken").unwrap()));
+    let shortcuts = w.files().0;
+    w.apply(&steam).map(|_| ()).unwrap_err();
+    assert_eq!(w.files().0, shortcuts);
+    assert_eq!(*steam.log.borrow(), vec!["close", "start"]);
+}
+
+#[test]
+fn a_failed_write_puts_everything_back() {
+    let w = World::new();
+    let before = w.files();
+    // The library is written last. A folder in its place makes that step fail.
+    let plan = w.job().preview().unwrap();
+    let steam = Pretend::new();
+    let blocked = w.library.clone();
+    *steam.on_close.borrow_mut() = Some(Box::new(move || {
+        fs::create_dir_all(blocked.parent().unwrap().join(".library.json.machinecove-new/x")).unwrap();
+    }));
+    let e = apply(&w.job(), &plan, &steam, &mut |_| {}).map(|_| ()).unwrap_err();
+    assert!(e.0.contains("put back"), "{e}");
+    assert_eq!(w.files(), before);
+    assert_eq!(*steam.log.borrow(), vec!["close", "start"]);
+}
+
+#[test]
+fn undo_restores_the_exact_files() {
+    let w = World::new();
+    let before = w.files();
+    w.apply(&Pretend::new()).unwrap();
+    undo(&w.steam, &w.library, &w.backups, &Pretend::new(), &mut |_| {}).unwrap();
+    assert_eq!(w.files().0, before.0);
+    assert_eq!(w.files().1, before.1);
+    assert!(Library::load(&w.library).unwrap().games.is_empty());
+    // Nothing is left to undo, and the game can be added again.
+    assert!(undo(&w.steam, &w.library, &w.backups, &Pretend::new(), &mut |_| {}).is_err());
+    assert_eq!(w.job().preview().unwrap().changes.len(), 1);
+}
+
+#[test]
+fn undo_goes_back_one_apply_at_a_time() {
+    let mut w = World::new();
+    w.apply(&Pretend::new()).unwrap();
+    let first = w.files();
+    write(w.dir.path().join("Games/Moon Quest/play.exe"), FakeExe::gui().product("Moon Quest").build()).unwrap();
+    w.rescan();
+    w.apply(&Pretend::new()).unwrap();
+    undo(&w.steam, &w.library, &w.backups, &Pretend::new(), &mut |_| {}).unwrap();
+    assert_eq!(w.files(), first);
+    undo(&w.steam, &w.library, &w.backups, &Pretend::new(), &mut |_| {}).unwrap();
+    assert!(Library::load(&w.library).unwrap().games.is_empty());
+}
+
+#[test]
+fn whole_files_can_be_restored_from_a_backup() {
+    let w = World::new();
+    let before = w.files();
+    w.apply(&Pretend::new()).unwrap();
+    fs::write(w.fake.shortcuts(RECENT_USER), "ruined by something else").unwrap();
+    let id = backup::list(&w.backups).unwrap()[0].id.clone();
+    whole_files(&w.steam, &w.library, &w.backups, &id, &Pretend::new(), &mut |_| {}).unwrap();
+    assert_eq!(w.files().0, before.0);
+    assert_eq!(w.files().1, before.1);
+    assert_eq!(backup::list(&w.backups).unwrap().len(), 2, "the ruined files are backed up too");
+}
+
+#[cfg(unix)]
+#[test]
+fn backups_are_private_and_file_permissions_are_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let w = World::new();
+    fs::set_permissions(w.fake.config(), fs::Permissions::from_mode(0o755)).unwrap();
+    w.apply(&Pretend::new()).unwrap();
+    assert_eq!(mode(&w.fake.config()), 0o755);
+    let folder = w.backups.join(&backup::list(&w.backups).unwrap()[0].id);
+    assert_eq!(mode(&folder), 0o700);
+    for file in fs::read_dir(folder).unwrap() {
+        assert_eq!(mode(&file.unwrap().path()), 0o600);
+    }
+}
+
+#[test]
+fn only_the_last_ten_backups_are_kept() {
+    let mut w = World::new();
+    for i in 0..12 {
+        let name = format!("Quest {i}");
+        write(w.dir.path().join(format!("Games/{name}/play.exe")), FakeExe::gui().product(&name).build()).unwrap();
+        w.rescan();
+        w.apply(&Pretend::new()).unwrap();
+    }
+    assert_eq!(backup::list(&w.backups).unwrap().len(), 10);
+}

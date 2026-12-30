@@ -1,11 +1,9 @@
 //! What MachineCove remembers between scans: which shortcuts are its own, and the user's choices.
 
 use crate::steam::read_or_empty;
-use crate::{Error, Result};
+use crate::{Error, Result, files};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const VERSION: u32 = 1;
@@ -62,11 +60,15 @@ pub struct Written {
 
 impl Library {
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = read_or_empty(path)?;
+        Self::parse(&read_or_empty(path)?, path)
+    }
+
+    /// `path` is only for the error message.
+    pub fn parse(bytes: &[u8], path: &Path) -> Result<Self> {
         if bytes.is_empty() {
             return Ok(Self::default());
         }
-        let library: Self = serde_json::from_slice(&bytes)
+        let library: Self = serde_json::from_slice(bytes)
             .map_err(|e| Error::at(path, format!("MachineCove's own list is damaged: {e}")))?;
         if library.version > VERSION {
             return Err(Error::at(path, "written by a newer version of MachineCove"));
@@ -74,19 +76,27 @@ impl Library {
         Ok(library)
     }
 
-    /// Replaces the file in one step, so a crash leaves either the old list or the new one.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        serde_json::to_vec_pretty(self).map_err(|e| Error::new(format!("the list of games could not be stored: {e}")))
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
-        let json = serde_json::to_vec_pretty(self).map_err(|e| Error::at(path, e))?;
-        let temporary = path.with_extension("json.new");
-        let write = || {
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder)?;
+        files::replace(path, &self.to_bytes()?)
+    }
+
+    /// This list without the changes that led from `before` to `after`.
+    pub fn reverted(&self, before: &Self, after: &Self) -> Self {
+        let find = |list: &Self, id| list.games.iter().find(|g| g.app_id == id).cloned();
+        let mut out = self.clone();
+        out.games.retain(|g| find(before, g.app_id).is_some() || find(after, g.app_id).is_none());
+        for old in &before.games {
+            let new = find(after, old.app_id);
+            match out.games.iter_mut().find(|g| g.app_id == old.app_id) {
+                Some(now) if Some(&*now) == new.as_ref() => *now = old.clone(),
+                None if new.is_none() => out.games.push(old.clone()),
+                _ => {}
             }
-            let mut file = fs::File::create(&temporary)?;
-            file.write_all(&json)?;
-            file.sync_all()?;
-            fs::rename(&temporary, path)
-        };
-        write().map_err(|e: std::io::Error| Error::at(path, e))
+        }
+        out
     }
 }

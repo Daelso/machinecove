@@ -1,11 +1,17 @@
 //! MachineCove's file access. Reads game folders and Steam's files, and works out what to change.
 //!
-//! Nothing here writes to Steam yet: a [`plan::Plan`] holds the new file contents in memory.
+//! A [`plan::Plan`] holds the new file contents in memory. Only [`apply`] writes them, with Steam closed
+//! and after a backup.
 
+pub mod apply;
+pub mod backup;
+pub mod control;
 pub mod error;
+mod files;
 pub mod library;
 pub mod plan;
 pub mod scan;
 pub mod steam;
+pub mod update;
 
 pub use error::{Error, Result};
