@@ -208,7 +208,7 @@ fn an_unreachable_update_site_is_a_plain_error() {
     std::thread::spawn(move || server.incoming().for_each(drop));
     let out = demo.command(&["update", "--check"]).env("MACHINECOVE_UPDATE_URL", url).output().unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("could not be downloaded"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the download failed"));
     assert!(demo.fails(&["update", "--go-back"]).contains("no earlier version"));
 }
 

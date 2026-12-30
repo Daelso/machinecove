@@ -2913,6 +2913,8 @@ dependencies = [
 name = "machinecove-engine"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
+ "image",
  "machinecove-core",
  "machinecove-testkit",
  "minisign",

@@ -3,6 +3,7 @@
 //! The download site is not trusted. The version, size and checksum of the program come from a small
 //! file signed with the project's key, and only newer versions are accepted.
 
+use crate::web::Download;
 use crate::{Error, Result, files};
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
@@ -19,12 +20,6 @@ pub const SIGNATURE: &str = "latest.json.minisig";
 
 const SMALL: u64 = 64 * 1024;
 const LARGEST_PROGRAM: u64 = 512 * 1024 * 1024;
-const TRIES: u32 = 4;
-
-pub trait Download {
-    /// The complete contents of `url`, which may be no longer than `limit`.
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>>;
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Manifest {
@@ -61,8 +56,8 @@ pub fn manifest_for(version: &str, file: &str, program: &[u8]) -> String {
 impl Updater<'_> {
     /// The newest release, if it is newer than this one.
     pub fn check(&self) -> Result<Option<Release>> {
-        let manifest = self.download.get(&format!("{}/{MANIFEST}", self.base), SMALL)?;
-        let signature = self.download.get(&format!("{}/{SIGNATURE}", self.base), SMALL)?;
+        let manifest = self.fetch(MANIFEST, SMALL)?;
+        let signature = self.fetch(SIGNATURE, SMALL)?;
         verify(self.key, &manifest, &signature)?;
         let m: Manifest = serde_json::from_slice(&manifest)
             .map_err(|e| Error::new(format!("the update information is damaged: {e}")))?;
@@ -83,7 +78,7 @@ impl Updater<'_> {
         if release.size > LARGEST_PROGRAM {
             return Err(Error::new("the update has an impossible size"));
         }
-        let program = self.download.get(&format!("{}/{}", self.base, release.file), release.size)?;
+        let program = self.fetch(&release.file, release.size)?;
         if program.len() as u64 != release.size || !checksum(&program).eq_ignore_ascii_case(&release.sha256) {
             return Err(Error::new("the downloaded program does not match its signed checksum, so it was not used"));
         }
@@ -116,6 +111,12 @@ impl Updater<'_> {
             return Err(Error::new("there is no earlier version to go back to"));
         }
         fs::rename(&old, self.exe).map_err(|e| Error::at(self.exe, e))
+    }
+
+    fn fetch(&self, file: &str, limit: u64) -> Result<Vec<u8>> {
+        self.download
+            .get(&format!("{}/{file}", self.base), limit)?
+            .ok_or_else(|| Error::new("no published version was found"))
     }
 
     fn previous(&self) -> PathBuf {
@@ -178,34 +179,5 @@ fn runs_as(program: &Path, version: &str) -> Result<()> {
         Ok(())
     } else {
         Err(failed("wrong answer".into()))
-    }
-}
-
-/// Downloads over the internet, and tries again when a weak connection drops.
-pub struct Web;
-
-impl Download for Web {
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(url.starts_with("https:"))
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .timeout_global(Some(Duration::from_secs(600)))
-            .user_agent("machinecove")
-            .build()
-            .into();
-        let fetch = || agent.get(url).call()?.body_mut().with_config().limit(limit.saturating_add(1)).read_to_vec();
-        let mut tries = 1;
-        loop {
-            match fetch() {
-                Ok(bytes) => return Ok(bytes),
-                Err(ureq::Error::StatusCode(404)) => return Err(Error::new("no published version was found")),
-                Err(_) if tries < TRIES => {
-                    std::thread::sleep(Duration::from_secs(tries.into()));
-                    tries += 1;
-                }
-                Err(e) => return Err(Error::new(format!("the update could not be downloaded: {e}"))),
-            }
-        }
     }
 }

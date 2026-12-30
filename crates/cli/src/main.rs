@@ -9,7 +9,8 @@ use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, FileChange, Options, Plan, TakeOver};
 use machinecove_engine::scan::{Found, ScanOptions, ScanResult, scan};
 use machinecove_engine::steam::{Steam, Tool, User};
-use machinecove_engine::update::{Updater, Web};
+use machinecove_engine::update::Updater;
+use machinecove_engine::web::Web;
 use machinecove_engine::{Error, Result};
 use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
@@ -325,7 +326,7 @@ fn run_update(check: bool, go_back: bool) -> Result<()> {
         key: UPDATE_KEY.lines().last().unwrap_or_default().trim(),
         current: env!("CARGO_PKG_VERSION"),
         exe: &exe,
-        download: &Web,
+        download: &Web::patient(),
     };
     if go_back {
         updater.go_back()?;

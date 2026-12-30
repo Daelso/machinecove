@@ -14,5 +14,6 @@ pub mod plan;
 pub mod scan;
 pub mod steam;
 pub mod update;
+pub mod web;
 
 pub use error::{Error, Result};

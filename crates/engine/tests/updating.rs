@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 #![cfg(unix)]
 
-use machinecove_engine::update::{Download, Updater, manifest_for};
-use machinecove_engine::{Error, Result};
+use machinecove_engine::Result;
+use machinecove_engine::update::{Updater, manifest_for};
+use machinecove_engine::web::{Download, Web};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
@@ -15,9 +16,9 @@ use std::path::PathBuf;
 struct Site(RefCell<HashMap<String, Vec<u8>>>);
 
 impl Download for Site {
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
-        let body = self.0.borrow().get(url).cloned().ok_or_else(|| Error::new("404"))?;
-        assert!(body.len() as u64 <= limit);
+    fn get(&self, url: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        let body = self.0.borrow().get(url).cloned();
+        assert!(body.iter().all(|b| b.len() as u64 <= limit));
         Ok(body)
     }
 }
@@ -159,6 +160,6 @@ fn a_dropped_connection_is_tried_again_and_a_cut_off_file_is_never_accepted() {
             c.write_all(answer).unwrap();
         }
     });
-    assert_eq!(machinecove_engine::update::Web.get(&url, 10).unwrap(), b"0123456789");
+    assert_eq!(Web::patient().get(&url, 10).unwrap().unwrap(), b"0123456789");
     thread.join().unwrap();
 }
