@@ -20,14 +20,25 @@ impl Demo {
         Self { dir }
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_machinecove"))
+    fn steam(&self) -> PathBuf {
+        self.dir.path().join("home/.local/share/Steam")
+    }
+
+    /// Only the pretend Steam is on the PATH, so a test can never close or start a real one.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_machinecove"));
+        command
             .args(args)
             .current_dir(self.dir.path())
             .env("HOME", self.dir.path().join("home"))
+            .env("PATH", self.dir.path().join("bin"))
             .env_remove("XDG_DATA_HOME")
-            .output()
-            .unwrap()
+            .stdin(std::process::Stdio::null());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
     }
 
     #[track_caller]
@@ -106,11 +117,99 @@ fn a_missing_proton_version_comes_with_instructions() {
 }
 
 #[test]
-fn a_real_apply_is_refused_for_now() {
+fn nothing_is_written_without_a_yes() {
     let demo = Demo::new();
     let before = snapshot(demo.dir.path());
-    assert!(demo.fails(&["apply", "Games"]).contains("--dry-run"));
+    assert!(demo.fails(&["apply", "Games", "--settle", "0"]).contains("--yes"));
     assert_eq!(snapshot(demo.dir.path()), before);
+}
+
+#[test]
+fn a_missing_proton_version_stops_a_real_apply() {
+    let demo = Demo::new();
+    let before = snapshot(demo.dir.path());
+    let args = ["apply", "Games", "--settle", "0", "--yes", "--proton", "proton-stable"];
+    assert!(demo.fails(&args).contains("Proton 11.0 is not installed"));
+    assert_eq!(snapshot(demo.dir.path()), before);
+}
+
+/// A stand-in for Steam: a process called "steam", and a "steam" command that starts and stops it.
+struct PretendSteam {
+    dir: PathBuf,
+}
+
+impl PretendSteam {
+    fn start(demo: &Demo) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let root = demo.steam();
+        fs::create_dir_all(root.join("ubuntu12_32")).unwrap();
+        fs::copy("/bin/sleep", root.join("ubuntu12_32/steam")).unwrap();
+        let dir = demo.dir.path().join("bin");
+        let script = format!(
+            "#!/bin/sh\ncd '{}' || exit 1\necho \"${{1:-start}}\" >> log\nif [ \"$1\" = -shutdown ]; then read -r p < pid; kill \"$p\"; else '{}/ubuntu12_32/steam' 120 & echo $! > pid; fi\n",
+            dir.display(),
+            root.display()
+        );
+        write(dir.join("steam"), script).unwrap();
+        fs::set_permissions(dir.join("steam"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Command::new(dir.join("steam")).status().unwrap().success());
+        Self { dir }
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.dir.join("log")).unwrap()
+    }
+}
+
+impl Drop for PretendSteam {
+    fn drop(&mut self) {
+        let _ = Command::new(self.dir.join("steam")).arg("-shutdown").status();
+    }
+}
+
+// One test, because the pretend "steam" command would confuse others running at the same time.
+#[test]
+fn apply_undo_and_restore_work_around_a_running_steam() {
+    let demo = Demo::new();
+    let steam = PretendSteam::start(&demo);
+    let shortcuts = demo.steam().join("userdata/22222/config/shortcuts.vdf");
+    let original = fs::read(&shortcuts).unwrap();
+
+    let out = demo.ok(&["apply", "Games", "--settle", "0", "--yes"]);
+    assert!(out.contains("Closing Steam") && out.contains("Done"), "{out}");
+    assert!(!out.contains("Dry run"), "{out}");
+    let applied = fs::read(&shortcuts).unwrap();
+    assert_ne!(applied, original);
+    assert_eq!(steam.log(), "start\n-shutdown\nstart\n");
+
+    let again = demo.ok(&["apply", "Games", "--settle", "0", "--yes"]);
+    assert!(again.contains("up to date"), "{again}");
+    assert_eq!(steam.log().lines().count(), 3, "Steam must not restart for nothing");
+
+    assert!(demo.fails(&["undo"]).contains("--yes"));
+    let out = demo.ok(&["undo", "--yes"]);
+    assert!(out.contains("added FINAL FANTASY RESONANCE"), "{out}");
+    assert_eq!(fs::read(&shortcuts).unwrap(), original);
+    assert!(demo.fails(&["undo", "--yes"]).contains("nothing to undo"));
+
+    let list = demo.ok(&["restore"]);
+    assert!(list.contains("0001-") && list.contains("added FINAL FANTASY RESONANCE"), "{list}");
+    fs::write(&shortcuts, "ruined").unwrap();
+    demo.ok(&["restore", "1", "--yes"]);
+    assert_eq!(fs::read(&shortcuts).unwrap(), original);
+}
+
+#[test]
+fn an_unreachable_update_site_is_a_plain_error() {
+    let demo = Demo::new();
+    // A server that hangs up at once. An unused port would do, but some systems never answer on those.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || server.incoming().for_each(drop));
+    let out = demo.command(&["update", "--check"]).env("MACHINECOVE_UPDATE_URL", url).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("could not be downloaded"));
+    assert!(demo.fails(&["update", "--go-back"]).contains("no earlier version"));
 }
 
 #[test]

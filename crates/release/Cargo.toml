@@ -1,0 +1,16 @@
+[package]
+name = "machinecove-release"
+description = "Signs new versions of MachineCove"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+machinecove-engine.workspace = true
+minisign.workspace = true
+
+[lints]
+workspace = true

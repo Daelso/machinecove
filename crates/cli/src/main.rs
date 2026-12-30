@@ -2,14 +2,23 @@ use clap::{Args, Parser, Subcommand};
 use machinecove_core::detect::Verdict;
 use machinecove_core::names::shown;
 use machinecove_core::shortcuts::Field;
+use machinecove_engine::apply::{self, Job, Outcome, Restart};
+use machinecove_engine::backup;
+use machinecove_engine::control::{LinuxSteam, SteamControl};
 use machinecove_engine::library::Library;
-use machinecove_engine::plan::{Change, FileChange, Options, Plan, TakeOver, plan};
+use machinecove_engine::plan::{Change, FileChange, Options, Plan, TakeOver};
 use machinecove_engine::scan::{Found, ScanOptions, ScanResult, scan};
 use machinecove_engine::steam::{Steam, Tool, User};
+use machinecove_engine::update::{Updater, Web};
 use machinecove_engine::{Error, Result};
+use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
+
+/// Where new versions are published, and the public half of the key they are signed with.
+const UPDATE_URL: &str = "https://github.com/Daelso/machinecove/releases/latest/download";
+const UPDATE_KEY: &str = include_str!("../../../release.pub");
 
 /// Prints one line. Names and paths come from untrusted files and must not be able to send codes to the
 /// terminal or fake extra lines, so the finished line has its control characters written out. All
@@ -47,7 +56,44 @@ enum Command {
         /// Print exactly what would change, and change nothing
         #[arg(long)]
         dry_run: bool,
+        /// Close Steam and make the changes without asking
+        #[arg(long, conflicts_with = "dry_run")]
+        yes: bool,
     },
+    /// Take back the last apply, and keep everything that has changed since
+    Undo {
+        #[command(flatten)]
+        place: Place,
+        /// Close Steam and make the changes without asking
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Put back Steam's complete files from a backup, or list the backups
+    Restore {
+        /// The number of a backup. Leave it out to see the list
+        backup: Option<String>,
+        #[command(flatten)]
+        place: Place,
+        /// Close Steam and make the changes without asking
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Update MachineCove itself
+    Update {
+        /// Only say whether there is a new version
+        #[arg(long)]
+        check: bool,
+        /// Go back to the version from before the last update
+        #[arg(long, conflicts_with = "check")]
+        go_back: bool,
+    },
+}
+
+#[derive(Args)]
+struct Place {
+    /// Steam's folder, if it is not in a usual place
+    #[arg(long, value_name = "FOLDER")]
+    steam_root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -83,15 +129,17 @@ struct Choices {
     /// Add games again that you removed in Steam
     #[arg(long)]
     add_back: bool,
-    /// Steam's folder, if it is not in a usual place
-    #[arg(long, value_name = "FOLDER")]
-    steam_root: Option<PathBuf>,
+    #[command(flatten)]
+    place: Place,
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Scan { folders, explain } => run_scan(&folders, explain),
-        Command::Apply { folders, choices, dry_run } => run_apply(&folders, &choices, dry_run),
+        Command::Apply { folders, choices, dry_run, yes } => run_apply(&folders, &choices, dry_run, yes),
+        Command::Undo { place, yes } => run_undo(&place, yes),
+        Command::Restore { backup, place, yes } => run_restore(backup.as_deref(), &place, yes),
+        Command::Update { check, go_back } => run_update(check, go_back),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -154,20 +202,12 @@ fn print_game(game: &Found, width: usize, explain: bool) {
     }
 }
 
-fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool) -> Result<()> {
-    if !dry_run {
-        return Err(Error::new("writing to Steam is not built yet. Add --dry-run to see what would change."));
-    }
-    let home = home()?;
-    let steam = match &choices.steam_root {
-        Some(root) => Steam::open(root)?,
-        None => Steam::find(&home).into_iter().next().ok_or_else(|| {
-            Error::new("Steam was not found in your home folder. Start Steam once, or use --steam-root.")
-        })?,
-    };
-    let library = Library::load(&library_path(&home))?;
+fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool, yes: bool) -> Result<()> {
+    let data = data_folder()?;
+    let steam = find_steam(&choices.place)?;
+    let library = data.join("library.json");
     let users = steam.users()?;
-    let user = pick_user(&users, choices.user.as_deref(), library.last_user)?;
+    let user = pick_user(&users, choices.user.as_deref(), Library::load(&library)?.last_user)?;
     let options = Options {
         tool: choices.proton.clone(),
         take_over: take_over(&choices.take_over)?,
@@ -176,18 +216,157 @@ fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool) -> Result<()> 
         add_back: choices.add_back,
         exclude: choices.exclude.clone(),
     };
-    let plan = plan(&steam, user.id, &library, &scan_folders(folders)?, &options)?;
+    let scans = scan_folders(folders)?;
+    let job = Job {
+        steam: &steam,
+        user: user.id,
+        library: &library,
+        backups: &data.join("backups"),
+        scans: &scans,
+        options: &options,
+    };
+    let plan = job.preview()?;
+    if dry_run {
+        say!("Dry run: nothing has been changed.");
+        say!("");
+    }
     print_plan(&plan, &steam, user, &users);
+    if dry_run || plan.changes.is_empty() {
+        return Ok(());
+    }
+    if !plan.problems.is_empty() {
+        return Err(Error::new(format!("nothing was changed. {}", plan.problems.join(" "))));
+    }
+    let control = LinuxSteam::new(&steam.root);
+    confirm(&control, yes)?;
+    finish(&apply::apply(&job, &plan, &control, &mut |step| say!("{step}..."))?);
     Ok(())
+}
+
+fn run_undo(place: &Place, yes: bool) -> Result<()> {
+    let (data, steam) = (data_folder()?, find_steam(place)?);
+    let backups = data.join("backups");
+    let target = apply::last_apply(&steam, &backups)?;
+    say!("This takes back:");
+    for line in &target.details.summary {
+        say!("  {line}");
+    }
+    let control = LinuxSteam::new(&steam.root);
+    confirm(&control, yes)?;
+    finish(&apply::undo(&steam, &data.join("library.json"), &backups, &control, &mut |step| say!("{step}..."))?);
+    Ok(())
+}
+
+fn run_restore(asked: Option<&str>, place: &Place, yes: bool) -> Result<()> {
+    let backups = data_folder()?.join("backups");
+    let Some(asked) = asked else {
+        let all = backup::list(&backups)?;
+        if all.is_empty() {
+            say!("There are no backups yet.");
+        }
+        for b in all {
+            say!("{} UTC{}", b.id, if b.details.undone { "   (no longer in effect)" } else { "" });
+            for line in &b.details.summary {
+                say!("  {line}");
+            }
+        }
+        return Ok(());
+    };
+    let steam = find_steam(place)?;
+    let target = backup::find(&backups, asked)?;
+    say!("This puts back Steam's complete files from just before backup {}.", target.id);
+    say!("Anything changed in Steam since then is lost, and Steam may ask you to sign in again.");
+    say!("To take back only MachineCove's last change, use: machinecove undo");
+    let control = LinuxSteam::new(&steam.root);
+    confirm(&control, yes)?;
+    let library = data_folder()?.join("library.json");
+    let mut progress = |step: &str| say!("{step}...");
+    finish(&apply::whole_files(&steam, &library, &backups, &target.id, &control, &mut progress)?);
+    Ok(())
+}
+
+fn run_update(check: bool, go_back: bool) -> Result<()> {
+    let exe =
+        std::env::current_exe().map_err(|e| Error::new(format!("cannot tell where this program is installed: {e}")))?;
+    let base = std::env::var("MACHINECOVE_UPDATE_URL").unwrap_or_else(|_| UPDATE_URL.into());
+    let updater = Updater {
+        base: base.trim_end_matches('/'),
+        key: UPDATE_KEY.lines().last().unwrap_or_default().trim(),
+        current: env!("CARGO_PKG_VERSION"),
+        exe: &exe,
+        download: &Web,
+    };
+    if go_back {
+        updater.go_back()?;
+        say!("Went back to the version from before the last update.");
+        return Ok(());
+    }
+    let Some(release) = updater.check()? else {
+        say!("MachineCove {} is the newest version.", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    };
+    if check {
+        say!("MachineCove {} is available. To install it: machinecove update", release.version);
+        return Ok(());
+    }
+    say!("Downloading MachineCove {}...", release.version);
+    updater.install(&release)?;
+    say!("Updated to {}. To go back: machinecove update --go-back", release.version);
+    Ok(())
+}
+
+/// Asks before Steam is closed. A script has to say `--yes`.
+fn confirm(control: &dyn SteamControl, yes: bool) -> Result<()> {
+    if !yes && !stdin().is_terminal() {
+        return Err(Error::new("nothing was changed. Add --yes to go ahead without being asked."));
+    }
+    let state = apply::check_ready(control)?;
+    if yes {
+        return Ok(());
+    }
+    say!("");
+    say!(
+        "{}Go ahead? Type y and press Enter.",
+        if state.steam_running { "Steam will close for a moment and start again. " } else { "" }
+    );
+    let mut answer = String::new();
+    stdin().read_line(&mut answer).map_err(|e| Error::new(format!("no answer: {e}")))?;
+    if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err(Error::new("nothing was changed."))
+    }
+}
+
+fn finish(outcome: &Outcome) {
+    match &outcome.restart {
+        Restart::Started | Restart::WasNotRunning => say!("Done."),
+        Restart::Failed(why) => say!("Done, but please start Steam yourself: {why}."),
+    }
+    say!("Backup {} was made first. To take this back: machinecove undo", outcome.backup);
+}
+
+fn find_steam(place: &Place) -> Result<Steam> {
+    match &place.steam_root {
+        Some(root) => Steam::open(root),
+        None => Steam::find(&home()?).into_iter().next().ok_or_else(|| {
+            Error::new("Steam was not found in your home folder. Start Steam once, or use --steam-root.")
+        }),
+    }
 }
 
 fn home() -> Result<PathBuf> {
     std::env::home_dir().filter(|h| !h.as_os_str().is_empty()).ok_or_else(|| Error::new("no home folder is set"))
 }
 
-fn library_path(home: &Path) -> PathBuf {
+/// Where MachineCove keeps its own list and the backups.
+fn data_folder() -> Result<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    data.unwrap_or_else(|| home.join(".local/share")).join("machinecove/library.json")
+    Ok(match data {
+        Some(data) => data,
+        None => home()?.join(".local/share"),
+    }
+    .join("machinecove"))
 }
 
 fn pick_user<'a>(users: &'a [User], asked: Option<&str>, last: Option<u32>) -> Result<&'a User> {
@@ -222,15 +401,13 @@ fn take_over(asked: &[String]) -> Result<TakeOver> {
 
 fn print_plan(plan: &Plan, steam: &Steam, user: &User, users: &[User]) {
     let tools = steam.tools().0;
-    say!("Dry run: nothing has been changed.");
-    say!("");
     say!("Steam    {}", steam.root.display());
     let others: Vec<String> = users.iter().filter(|u| u.id != user.id).map(describe).collect();
     let choice = if others.is_empty() { String::new() } else { format!("   (--user can pick: {})", others.join(", ")) };
     say!("Account  {}{choice}", describe(user));
 
     say!("");
-    say!("Would change");
+    say!("Changes");
     if plan.changes.is_empty() {
         say!("  nothing; Steam is up to date");
     }
