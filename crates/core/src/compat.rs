@@ -2,7 +2,7 @@
 
 use crate::tvdf::{self, Node, NodeValue};
 use crate::{Error, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PATH: [&str; 5] = ["InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping"];
 
@@ -44,6 +44,19 @@ pub fn set_tools(src: &[u8], edits: &[(u32, Option<&str>)]) -> Result<Vec<u8>> {
         return Err(Error::new("editing config.vdf would have changed other settings"));
     }
     Ok(out)
+}
+
+/// `current` without the changes that led from `before` to `after`. A game whose tool was changed
+/// again since then keeps its newer tool.
+pub fn reverted(current: &[u8], before: &[u8], after: &[u8]) -> Result<Vec<u8>> {
+    let (now, old, new) = (tools(current)?, tools(before)?, tools(after)?);
+    let ids: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let edits: Vec<(u32, Option<&str>)> = ids
+        .into_iter()
+        .filter(|id| old.get(*id) != new.get(*id) && now.get(*id) == new.get(*id))
+        .filter_map(|id| Some((id.parse().ok()?, old.get(id).map(String::as_str))))
+        .collect();
+    set_tools(current, &edits)
 }
 
 fn set(src: &[u8], id: u32, tool: &str) -> Result<Vec<u8>> {

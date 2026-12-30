@@ -107,10 +107,7 @@ impl Shortcuts {
             text("FlatpakAppID", ""),
             Entry::new("tags", Value::Map(Vec::new())),
         ];
-        if let Some(items) = self.items_mut() {
-            let next = items.iter().filter_map(index).max().map_or(0, |i| i.saturating_add(1));
-            items.push(Entry::new(&next.to_string(), Value::Map(fields)));
-        }
+        self.push(Entry::new("", Value::Map(fields)));
     }
 
     /// Changes one text field. Returns false if there is no such shortcut.
@@ -146,6 +143,64 @@ impl Shortcuts {
         true
     }
 
+    /// This list without the changes that led from `before` to `after`.
+    ///
+    /// Everything else stays: shortcuts added since, and fields the user has changed since.
+    pub fn reverted(&self, before: &Self, after: &Self) -> Self {
+        let mut out = self.clone();
+        let entry = |list: &Self, id| list.items().iter().find(|e| id_of(e) == Some(id)).cloned();
+        for id in after.items().iter().filter_map(id_of) {
+            if entry(before, id).is_none() {
+                out.remove(id);
+            }
+        }
+        for old in before.items() {
+            let Some(id) = id_of(old) else { continue };
+            match (entry(after, id), entry(&out, id)) {
+                (Some(new), Some(_)) => out.revert_fields(id, old, &new),
+                (None, None) => out.push(old.clone()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn revert_fields(&mut self, app_id: u32, old: &Entry, new: &Entry) {
+        for field in [Field::Name, Field::Exe, Field::StartDir, Field::Icon, Field::LaunchOptions] {
+            let (was, became) = (value_of(old, field), value_of(new, field));
+            let Some(Value::Map(fields)) = self
+                .items_mut()
+                .and_then(|items| items.iter_mut().find(|e| id_of(e) == Some(app_id)))
+                .map(|e| &mut e.value)
+            else {
+                return;
+            };
+            let at = fields.iter().position(|e| e.is(field.key()));
+            if was == became || at.and_then(|i| fields.get(i)).map(|e| &e.value) != became {
+                continue;
+            }
+            match (at, was) {
+                (Some(at), None) => drop(fields.remove(at)),
+                (Some(at), Some(was)) => {
+                    if let Some(entry) = fields.get_mut(at) {
+                        entry.value = was.clone();
+                    }
+                }
+                (None, Some(was)) => fields.push(Entry::new(field.key(), was.clone())),
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// Adds an entry at the end, with the next free number.
+    fn push(&mut self, mut entry: Entry) {
+        if let Some(items) = self.items_mut() {
+            let next = items.iter().filter_map(index).max().map_or(0, |i| i.saturating_add(1));
+            entry.key = next.to_string().into_bytes();
+            items.push(entry);
+        }
+    }
+
     fn items(&self) -> &[Entry] {
         bvdf::map(&self.doc.entries, "shortcuts").unwrap_or_default()
     }
@@ -165,6 +220,11 @@ fn string(s: &str) -> Value {
 
 fn index(entry: &Entry) -> Option<u32> {
     std::str::from_utf8(&entry.key).ok()?.parse().ok()
+}
+
+fn value_of(entry: &Entry, field: Field) -> Option<&Value> {
+    let Value::Map(fields) = &entry.value else { return None };
+    fields.iter().find(|e| e.is(field.key())).map(|e| &e.value)
 }
 
 fn id_of(entry: &Entry) -> Option<u32> {

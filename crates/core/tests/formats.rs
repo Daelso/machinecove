@@ -113,7 +113,46 @@ fn damaged_shortcuts_are_refused() {
     assert!(Shortcuts::parse(&[0x00].repeat(100_000)).is_err());
 }
 
+#[test]
+fn reverting_undoes_our_change_and_keeps_later_ones() {
+    let all = kit::awkward_shortcuts();
+    let before = Shortcuts::parse(&kit::shortcuts_file(&all)).unwrap();
+    let mut after = before.clone();
+    after.add(&new(0x9000_0000, "Added"));
+    after.set(all[0].app_id, Field::Name, "Renamed");
+    after.remove(all[1].app_id);
+    assert_eq!(after.reverted(&before, &after).list().len(), 2);
+    // The user adds a game and renames one of ours before undoing.
+    let mut current = after.clone();
+    current.add(&new(0x9000_0009, "Later"));
+    current.set(all[0].app_id, Field::Name, "My own name");
+    let undone = current.reverted(&before, &after);
+    let names: Vec<_> = undone.list().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, vec!["My own name", "Later", all[1].name.as_str()]);
+}
+
+#[test]
+fn reverting_a_plain_addition_restores_the_exact_file() {
+    let file = kit::shortcuts_file(&kit::awkward_shortcuts());
+    let before = Shortcuts::parse(&file).unwrap();
+    let mut after = before.clone();
+    after.add(&new(0x9000_0000, "Added"));
+    assert_eq!(after.reverted(&before, &after).to_bytes(), file);
+}
+
 // ---- config.vdf
+
+#[test]
+fn reverting_tools_skips_what_the_user_changed_since() {
+    let before = kit::config_vdf(kit::MAPPING).into_bytes();
+    let after = compat::set_tools(&before, &[(5, Some("a")), (6, Some("a")), (2_147_483_649, None)]).unwrap();
+    let current = compat::set_tools(&after, &[(6, Some("mine")), (7, Some("new"))]).unwrap();
+    let map = compat::tools(&compat::reverted(&current, &before, &after).unwrap()).unwrap();
+    assert_eq!(map.get("5"), None);
+    assert_eq!(map["6"], "mine");
+    assert_eq!(map["7"], "new");
+    assert_eq!(map["2147483649"], "GE-Proton10-1");
+}
 
 #[test]
 fn a_tool_is_added_and_everything_else_stays_byte_for_byte() {
