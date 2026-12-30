@@ -14,7 +14,7 @@ use crate::{Error, Result, files, here};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,9 +83,8 @@ pub fn send(errand: &Errand) -> Result<()> {
 
 /// A command that runs as a service of its own, so it goes on when Steam or the session closes.
 fn outside(options: &[&str]) -> Command {
-    let mut command = Command::new("systemd-run");
+    let mut command = here::command("systemd-run");
     command.args(["--user", "--quiet"]).args(options).arg("--");
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command
 }
 
@@ -209,18 +208,18 @@ impl LinuxSession {
     fn switch(&self, mode: &str, older: &str) -> Result<()> {
         let mut command = match (on_path("steamosctl"), on_path("steamos-session-select")) {
             (Ok(tool), _) => {
-                let mut c = Command::new(tool);
+                let mut c = here::command(tool);
                 c.arg(mode);
                 c
             }
             (_, Ok(tool)) => {
-                let mut c = Command::new(tool);
+                let mut c = here::command(tool);
                 c.arg(older);
                 c
             }
             _ => return Err(Error::new("this system has no command for changing between Gaming and Desktop Mode")),
         };
-        match command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        match command.status() {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => Err(Error::new(format!("changing the mode failed ({s})"))),
             Err(e) => Err(Error::new(format!("changing the mode failed: {e}"))),

@@ -189,8 +189,8 @@ impl Core {
             }
             Ask::Do(errand) => return self.run(&errand, news),
             Ask::Update => return update(news),
-            Ask::Install(id) => return open_in_steam(&format!("steam://install/{id}")),
-            Ask::Keyboard => return open_in_steam("steam://open/keyboard"),
+            Ask::Install(id) => return here::open_in_steam(&format!("steam://install/{id}")),
+            Ask::Keyboard => return here::open_in_steam("steam://open/keyboard"),
         }
         news(News::View(Box::new(self.view()?)));
         Ok(())
@@ -319,17 +319,6 @@ fn update(news: &dyn Fn(News)) -> Result<()> {
     news(News::Busy(None));
     news(News::Note { title, text });
     Ok(())
-}
-
-fn open_in_steam(address: &str) -> Result<()> {
-    std::process::Command::new("steam")
-        .arg(address)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| Error::new(format!("Steam could not be asked: {e}")))
 }
 
 fn entries(

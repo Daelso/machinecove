@@ -90,6 +90,7 @@ fn action(key: &str) -> Option<Action> {
 
 pub fn run(pose: Pose) -> Result<()> {
     let started = Instant::now();
+    here::program()?;
     open(pose, started).map_err(|e| Error::new(format!("the window could not be opened: {e}")))
 }
 
