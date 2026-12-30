@@ -1,0 +1,326 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use machinecove_core::compat;
+use machinecove_core::shortcuts::Shortcuts;
+use machinecove_engine::library::Library;
+use machinecove_engine::plan::{Change, Options, Plan, TakeOver, plan};
+use machinecove_engine::scan::{ScanOptions, scan};
+use machinecove_engine::steam::Steam;
+use machinecove_testkit::{self as kit, FakeExe, FakeSteam, ForeignShortcut, RECENT_USER, write};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+struct World {
+    _dir: tempfile::TempDir,
+    games: PathBuf,
+    fake: FakeSteam,
+    library: Library,
+    options: Options,
+}
+
+impl World {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let games = dir.path().join("My Games");
+        kit::ffrs(&games).unwrap();
+        let fake = FakeSteam::create(&dir.path().join("Steam")).unwrap();
+        Self { games, fake, library: Library::default(), options: Options::default(), _dir: dir }
+    }
+
+    fn add(&self, name: &str) -> PathBuf {
+        let exe = self.games.join(name).join("play.exe");
+        write(&exe, FakeExe::gui().product(name).build()).unwrap();
+        exe
+    }
+
+    fn plan(&self) -> Plan {
+        let steam = Steam::open(&self.fake.root).unwrap();
+        let found = scan(std::slice::from_ref(&self.games), &ScanOptions { settle: Duration::ZERO });
+        plan(&steam, RECENT_USER, &self.library, &found, &self.options).unwrap()
+    }
+
+    /// Stands in for the real writer, which comes in stage 2.
+    fn apply(&mut self) -> Plan {
+        let plan = self.plan();
+        fs::write(self.fake.shortcuts(RECENT_USER), &plan.shortcuts.after).unwrap();
+        fs::write(self.fake.config(), &plan.config.after).unwrap();
+        self.library = plan.library.clone();
+        plan
+    }
+
+    fn shortcuts(&self) -> Shortcuts {
+        Shortcuts::parse(&fs::read(self.fake.shortcuts(RECENT_USER)).unwrap()).unwrap()
+    }
+
+    fn named(&self, name: &str) -> Vec<machinecove_core::shortcuts::Shortcut> {
+        self.shortcuts().list().into_iter().filter(|s| s.name == name).collect()
+    }
+}
+
+const FFR: &str = "FINAL FANTASY RESONANCE";
+
+#[test]
+fn a_new_game_gets_a_shortcut_and_proton_experimental() {
+    let mut w = World::new();
+    let plan = w.apply();
+    assert_eq!(plan.changes.len(), 1, "{:#?}", plan.changes);
+    let s = &w.named(FFR)[0];
+    let folder = w.games.join(FFR);
+    assert_eq!(s.exe, format!("\"{}\"", folder.join("FFRS.exe").display()));
+    assert_eq!(s.start_dir, format!("\"{}\"", folder.display()));
+    let config = fs::read(w.fake.config()).unwrap();
+    assert_eq!(compat::tools(&config).unwrap()[&s.app_id.to_string()], "proton_experimental");
+}
+
+#[test]
+fn other_tools_entries_are_untouched() {
+    let mut w = World::new();
+    let before = w.shortcuts().list();
+    w.apply();
+    assert_eq!(w.shortcuts().list()[..before.len()], before[..]);
+}
+
+#[test]
+fn applying_twice_changes_nothing_more() {
+    let mut w = World::new();
+    w.add("Moon Quest");
+    w.apply();
+    let again = w.plan();
+    assert_eq!(again.changes, vec![]);
+    assert_eq!(again.shortcuts.before, again.shortcuts.after);
+    assert_eq!(again.config.before, again.config.after);
+}
+
+#[test]
+fn a_rescan_adds_only_the_new_game() {
+    let mut w = World::new();
+    w.apply();
+    w.add("Moon Quest");
+    let plan = w.apply();
+    assert!(matches!(plan.changes.as_slice(), [Change::Add { title, .. }] if title == "Moon Quest"));
+    assert_eq!(w.named(FFR).len(), 1);
+}
+
+#[test]
+fn renaming_keeps_the_app_id() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    w.library.games[0].title_edit = Some("FF Resonance".into());
+    w.apply();
+    assert_eq!(w.named("FF Resonance")[0].app_id, id);
+    assert!(w.named(FFR).is_empty());
+}
+
+#[test]
+fn a_moved_game_keeps_its_app_id() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    fs::create_dir_all(w.games.join("RPGs/Other")).unwrap();
+    fs::rename(w.games.join(FFR), w.games.join("Final Fantasy Resonance v1.1")).unwrap();
+    let plan = w.apply();
+    assert!(!plan.changes.iter().any(|c| matches!(c, Change::Add { .. })), "{:#?}", plan.changes);
+    let s = &w.named(FFR)[0];
+    assert_eq!(s.app_id, id);
+    assert!(s.exe.contains("v1.1"));
+}
+
+#[test]
+fn edits_made_in_steam_are_kept() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    let mut s = w.shortcuts();
+    s.set(id, machinecove_core::shortcuts::Field::Name, "My name");
+    fs::write(w.fake.shortcuts(RECENT_USER), s.to_bytes()).unwrap();
+    let config = compat::set_tools(&fs::read(w.fake.config()).unwrap(), &[(id, Some("proton_9"))]).unwrap();
+    fs::write(w.fake.config(), config).unwrap();
+    w.options.tool = "GE-Proton10-1".into();
+    assert_eq!(w.plan().changes, vec![]);
+}
+
+#[test]
+fn a_shortcut_deleted_in_steam_stays_deleted_unless_asked() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    let mut s = w.shortcuts();
+    s.remove(id);
+    fs::write(w.fake.shortcuts(RECENT_USER), s.to_bytes()).unwrap();
+    assert_eq!(w.plan().changes, vec![]);
+    w.options.add_back = true;
+    w.apply();
+    assert_eq!(w.named(FFR)[0].app_id, id);
+}
+
+fn by_hand(w: &World, exe: &Path) {
+    let mut all = kit::awkward_shortcuts();
+    all.push(ForeignShortcut {
+        app_id: 0x9999_0001,
+        name: "ffrs".into(),
+        exe: format!("\"{}\"", exe.display()),
+        ..Default::default()
+    });
+    fs::write(w.fake.shortcuts(RECENT_USER), kit::shortcuts_file(&all)).unwrap();
+}
+
+#[test]
+fn a_hand_added_game_is_never_duplicated() {
+    let w = World::new();
+    by_hand(&w, &w.games.join(FFR).join("FFRS.exe"));
+    let plan = w.plan();
+    assert_eq!(plan.changes, vec![]);
+    assert!(plan.notes.iter().any(|n| n.text.contains("already in Steam")), "{:#?}", plan.notes);
+}
+
+#[test]
+fn taking_over_keeps_the_id_and_name_and_sets_proton() {
+    let mut w = World::new();
+    by_hand(&w, &w.games.join(FFR).join("FFRS.exe"));
+    w.options.take_over = TakeOver::All;
+    let plan = w.apply();
+    assert!(
+        matches!(
+            plan.changes.as_slice(),
+            [Change::TakeOver { app_id: 0x9999_0001, .. }, Change::SetTool { app_id: 0x9999_0001, .. }]
+        ),
+        "{:#?}",
+        plan.changes
+    );
+    assert_eq!(w.named("ffrs")[0].app_id, 0x9999_0001);
+    assert_eq!(w.plan().changes, vec![]);
+}
+
+#[test]
+fn arguments_in_a_hand_made_shortcut_survive_rescans_and_moves() {
+    let mut w = World::new();
+    let folder = w.games.join(FFR);
+    let mut all = kit::awkward_shortcuts();
+    let exe = format!("\"{}\" -windowed", folder.join("FFRS.exe").display());
+    all.push(ForeignShortcut { app_id: 0x9999_0001, name: "ffrs".into(), exe: exe.clone(), ..Default::default() });
+    fs::write(w.fake.shortcuts(RECENT_USER), kit::shortcuts_file(&all)).unwrap();
+    w.options.take_over = TakeOver::All;
+    w.apply();
+    assert_eq!(w.plan().changes, vec![]);
+    assert_eq!(w.named("ffrs")[0].exe, exe);
+    fs::rename(&folder, w.games.join("Final Fantasy Resonance v1.1")).unwrap();
+    w.apply();
+    let moved = &w.named("ffrs")[0].exe;
+    assert!(moved.contains("v1.1") && moved.ends_with("FFRS.exe\" -windowed"), "{moved}");
+}
+
+#[test]
+fn missing_games_are_removed_only_on_request() {
+    let mut w = World::new();
+    let before = fs::read(w.fake.shortcuts(RECENT_USER)).unwrap();
+    w.apply();
+    fs::remove_dir_all(w.games.join(FFR)).unwrap();
+    let plan = w.plan();
+    assert_eq!(plan.changes, vec![]);
+    assert!(plan.notes.iter().any(|n| n.text.contains("missing")));
+    w.options.remove_missing = true;
+    w.apply();
+    assert_eq!(fs::read(w.fake.shortcuts(RECENT_USER)).unwrap(), before);
+    assert!(w.library.games.is_empty());
+}
+
+#[test]
+fn an_unplugged_sd_card_removes_nothing() {
+    let mut w = World::new();
+    w.apply();
+    fs::remove_dir_all(&w.games).unwrap();
+    w.options.remove_missing = true;
+    assert_eq!(w.plan().changes, vec![]);
+}
+
+#[test]
+fn uncertain_games_wait_for_a_yes() {
+    let mut w = World::new();
+    write(w.games.join("Collection/alpha.exe"), FakeExe::gui().build()).unwrap();
+    write(w.games.join("Collection/beta.exe"), FakeExe::gui().build()).unwrap();
+    assert_eq!(w.plan().changes.len(), 1);
+    w.options.include_uncertain = true;
+    assert_eq!(w.plan().changes.len(), 2);
+}
+
+#[test]
+fn proton_can_be_named_by_alias_or_display_name_and_must_exist() {
+    let mut w = World::new();
+    for (asked, name) in
+        [("proton-stable", "proton_11"), ("Proton 9.0", "proton_9"), ("ge-proton10-1", "GE-Proton10-1")]
+    {
+        w.options.tool = asked.into();
+        assert!(matches!(&w.plan().changes[0], Change::Add { tool, .. } if tool == name), "{asked}");
+    }
+    let steam = Steam::open(&w.fake.root).unwrap();
+    w.options.tool = "proton_nope".into();
+    assert!(plan(&steam, RECENT_USER, &w.library, &[], &w.options).is_err());
+}
+
+#[test]
+fn a_proton_version_that_is_not_installed_is_a_problem() {
+    let mut w = World::new();
+    assert_eq!(w.plan().problems, Vec::<String>::new());
+    w.options.tool = "proton_9".into();
+    let problems = w.plan().problems;
+    assert!(problems.iter().any(|p| p.contains("Proton 9.0") && p.contains("steam://install/2805730")), "{problems:?}");
+}
+
+#[test]
+fn older_steam_versions_keep_the_proton_list_in_one_file() {
+    let mut w = World::new();
+    fs::remove_dir_all(w.fake.root.join("appcache/appinfo")).unwrap();
+    write(w.fake.root.join("appcache/appinfo.vdf"), kit::appinfo_v29()).unwrap();
+    w.options.tool = "proton-stable".into();
+    assert!(matches!(&w.plan().changes[0], Change::Add { tool, .. } if tool == "proton_11"));
+}
+
+#[test]
+fn a_damaged_file_stops_everything() {
+    let w = World::new();
+    let steam = Steam::open(&w.fake.root).unwrap();
+    fs::write(w.fake.shortcuts(RECENT_USER), b"\0shortcuts\0\0broken").unwrap();
+    assert!(plan(&steam, RECENT_USER, &w.library, &[], &w.options).is_err());
+}
+
+#[test]
+fn a_path_steam_cannot_store_is_a_note_not_a_broken_shortcut() {
+    let w = World::new();
+    w.add("The \"Best\" Game");
+    let plan = w.plan();
+    assert_eq!(plan.changes.len(), 1);
+    assert!(plan.notes.iter().any(|n| n.text.contains("quote mark")), "{:#?}", plan.notes);
+}
+
+#[test]
+fn accounts_are_listed_with_the_most_recent_first() {
+    let w = World::new();
+    let users = Steam::open(&w.fake.root).unwrap().users().unwrap();
+    let names: Vec<_> = users.iter().map(|u| (u.id, u.name.as_str())).collect();
+    assert_eq!(names, vec![(RECENT_USER, "Captain"), (kit::OTHER_USER, "Other Player")]);
+}
+
+#[test]
+fn a_second_account_shares_the_same_app_id() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    let steam = Steam::open(&w.fake.root).unwrap();
+    let found = scan(std::slice::from_ref(&w.games), &ScanOptions { settle: Duration::ZERO });
+    let plan = plan(&steam, kit::OTHER_USER, &w.library, &found, &w.options).unwrap();
+    assert!(matches!(plan.changes.as_slice(), [Change::Add { app_id, .. }] if *app_id == id), "{:#?}", plan.changes);
+}
+
+#[test]
+fn the_library_file_survives_a_round_trip_and_refuses_damage() {
+    let mut w = World::new();
+    w.apply();
+    let path = w.games.join("lib/library.json");
+    w.library.save(&path).unwrap();
+    assert_eq!(Library::load(&path).unwrap(), w.library);
+    fs::write(&path, "{ nope").unwrap();
+    assert!(Library::load(&path).is_err());
+    assert_eq!(Library::load(&w.games.join("none.json")).unwrap(), Library::default());
+}

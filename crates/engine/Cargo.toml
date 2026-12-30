@@ -1,0 +1,20 @@
+[package]
+name = "machinecove-engine"
+description = "MachineCove's file access: scanning, Steam discovery, plans"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+machinecove-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+machinecove-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
