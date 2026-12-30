@@ -4,6 +4,7 @@
 //! and after a backup.
 
 pub mod apply;
+pub mod art;
 pub mod backup;
 pub mod control;
 pub mod error;

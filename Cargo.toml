@@ -13,6 +13,10 @@ publish = false
 machinecove-core = { path = "crates/core" }
 machinecove-engine = { path = "crates/engine" }
 machinecove-testkit = { path = "crates/testkit" }
+slint = "1.19"
+slint-build = "1.19"
+gilrs = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 clap = { version = "4.5", features = ["derive"] }
 crc32fast = "1.4"
 proptest = { version = "1.6", default-features = false, features = ["std"] }

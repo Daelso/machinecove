@@ -1,0 +1,29 @@
+[package]
+name = "machinecove-gui"
+description = "MachineCove's window (trial)"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+gilrs.workspace = true
+image.workspace = true
+machinecove-core.workspace = true
+machinecove-engine.workspace = true
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+# As in the workspace, but Slint's generated code needs `unsafe`, so that is denied rather than forbidden.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
