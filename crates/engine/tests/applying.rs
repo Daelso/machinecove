@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use machinecove_engine::apply::{Job, Restart, apply, undo, whole_files};
+use machinecove_engine::apply::{Job, Program, Restart, add_program, apply, undo, whole_files};
 use machinecove_engine::backup;
 use machinecove_engine::control::{Mode, State, SteamControl};
 use machinecove_engine::library::Library;
@@ -309,6 +309,37 @@ fn a_restored_config_that_was_missing_is_private() {
     fs::remove_file(w.fake.config()).unwrap();
     whole_files(&w.steam, &w.library, &w.backups, "1", &Pretend::new(), &mut |_| {}).unwrap();
     assert_eq!(fs::metadata(w.fake.config()).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_linux_program_can_be_added_once_without_proton_and_undone() {
+    let w = World::new();
+    let before = w.files();
+    let exe = w.dir.path().join("cove");
+    fs::write(&exe, "x").unwrap();
+    let add = |exe: &std::path::Path| {
+        let program = Program { name: "Cove", exe, launch_options: "\"/my games\"" };
+        let steam = Pretend::new();
+        let done = add_program(&w.steam, RECENT_USER, &w.library, &w.backups, &program, &steam, &mut |_| {});
+        (done, steam.log.borrow().clone())
+    };
+    let (done, log) = add(&exe);
+    assert_eq!(done.unwrap().restart, Restart::Started);
+    assert_eq!(log, vec!["close", "start"]);
+    let list = machinecove_core::shortcuts::Shortcuts::parse(&w.files().0).unwrap().list();
+    let new = list.last().unwrap();
+    assert_eq!((new.name.as_str(), new.launch_options.as_str()), ("Cove", "\"/my games\""));
+    assert_eq!(new.exe, format!("\"{}\"", exe.display()));
+    assert_eq!(w.files().1, before.1, "a Linux program needs no Proton");
+
+    let (again, log) = add(&exe);
+    assert!(again.unwrap_err().0.contains("already in Steam"));
+    assert!(log.is_empty(), "Steam must not close for nothing");
+    assert!(add(&w.dir.path().join("no$(x)")).0.is_err());
+    assert!(add(&w.dir.path().join("missing")).0.is_err());
+
+    undo(&w.steam, &w.library, &w.backups, &Pretend::new(), &mut |_| {}).unwrap();
+    assert_eq!(w.files().0, before.0);
 }
 
 #[test]

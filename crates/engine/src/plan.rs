@@ -485,10 +485,8 @@ impl Planner<'_> {
             self.note(title, "its path contains characters that are not valid text; rename the folder to add it");
             return None;
         };
-        // Steam starts games through a shell, where these keep their meaning even inside quotes.
-        if let Some(c) = path.chars().find(|c| matches!(c, '"' | '$' | '`' | '\\') || is_unsafe_to_show(*c)) {
-            let c = shown(&c.to_string());
-            self.note(title, format!("its path contains {c}, which could be run as a command when Steam starts the game; rename the folder to add it"));
+        if let Err(problem) = check_path(path) {
+            self.note(title, problem.0);
             return None;
         }
         Some(Target { exe: format!("\"{path}\""), start_dir: format!("\"{folder}\"") })
@@ -554,5 +552,16 @@ fn unquote(exe: &str) -> &str {
     match exe.trim().strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or(rest),
         None => exe.trim(),
+    }
+}
+
+/// Steam starts games through a shell, where some characters keep their meaning even inside quotes.
+pub(crate) fn check_path(path: &str) -> Result<()> {
+    match path.chars().find(|c| matches!(c, '"' | '$' | '`' | '\\') || is_unsafe_to_show(*c)) {
+        None => Ok(()),
+        Some(c) => Err(Error::new(format!(
+            "its path contains {}, which could be run as a command when Steam starts the game; rename the folder to add it",
+            shown(&c.to_string())
+        ))),
     }
 }

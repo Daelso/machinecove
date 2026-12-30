@@ -6,12 +6,12 @@
 use crate::backup::{self, Backup, Copy, Details, Kind};
 use crate::control::{Mode, State, SteamControl};
 use crate::library::Library;
-use crate::plan::{Change, Options, Plan, plan};
+use crate::plan::{Change, Options, Plan, check_path, plan};
 use crate::scan::ScanResult;
 use crate::steam::Steam;
 use crate::{Error, Result, files};
-use machinecove_core::compat;
-use machinecove_core::shortcuts::Shortcuts;
+use machinecove_core::shortcuts::{NewShortcut, Shortcuts};
+use machinecove_core::{appid, compat};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -79,6 +79,63 @@ pub fn apply(job: &Job, shown: &Plan, control: &dyn SteamControl, progress: Prog
         ];
         let summary = fresh.changes.iter().map(describe).collect();
         write(job.steam, job.backups, Kind::Apply, job.user, summary, &changes)
+    })
+}
+
+/// A Linux program to list in Steam, such as MachineCove itself.
+#[derive(Debug, Clone, Copy)]
+pub struct Program<'a> {
+    pub name: &'a str,
+    pub exe: &'a Path,
+    pub launch_options: &'a str,
+}
+
+/// Adds a Linux program to Steam. [`undo`] takes it out again.
+pub fn add_program(
+    steam: &Steam,
+    user: u32,
+    library: &Path,
+    backups: &Path,
+    program: &Program,
+    control: &dyn SteamControl,
+    progress: Progress,
+) -> Result<Outcome> {
+    if !program.exe.is_absolute() || !program.exe.is_file() {
+        return Err(Error::at(program.exe, "there is no such program"));
+    }
+    let (Some(path), Some(folder)) = (program.exe.to_str(), program.exe.parent()) else {
+        return Err(Error::at(program.exe, "Steam cannot store this name"));
+    };
+    check_path(path)?;
+    let exe = format!("\"{path}\"");
+    let list = steam.shortcuts_path(user);
+    let with_program = || {
+        let mut shortcuts =
+            Shortcuts::parse(&files::read(&list)?.unwrap_or_default()).map_err(|e| Error::at(&list, e))?;
+        let all = shortcuts.list();
+        if all.iter().any(|s| s.exe == exe) {
+            return Err(Error::at(program.exe, "already in Steam"));
+        }
+        shortcuts.add(&NewShortcut {
+            app_id: appid::allocate(&exe, program.name, |id| {
+                steam.has_prefix(id) || all.iter().any(|s| s.app_id == id)
+            }),
+            name: program.name.into(),
+            exe: exe.clone(),
+            start_dir: format!("\"{}\"", folder.display()),
+            icon: String::new(),
+            launch_options: program.launch_options.into(),
+        });
+        Ok(shortcuts.to_bytes())
+    };
+    with_program()?;
+    with_steam_closed(library, control, progress, || {
+        let changes = [
+            Replace::new(SHORTCUTS, &list, Some(with_program()?))?,
+            Replace::new(CONFIG, &steam.config_path(), files::read(&steam.config_path())?)?,
+            Replace::new(LIBRARY, library, files::read(library)?)?,
+        ];
+        write(steam, backups, Kind::Apply, user, vec![format!("added {}", program.name)], &changes)
     })
 }
 

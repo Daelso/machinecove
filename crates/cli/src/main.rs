@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand};
 use machinecove_core::detect::Verdict;
 use machinecove_core::names::shown;
 use machinecove_core::shortcuts::Field;
-use machinecove_engine::apply::{self, Job, Outcome, Restart};
+use machinecove_engine::apply::{self, Job, Outcome, Program, Restart};
 use machinecove_engine::backup;
 use machinecove_engine::control::{LinuxSteam, SteamControl};
 use machinecove_engine::library::Library;
@@ -78,6 +78,21 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Add a Linux program to Steam, such as MachineCove's own window
+    #[command(hide = true)]
+    AddApp {
+        program: PathBuf,
+        #[arg(long)]
+        name: String,
+        /// Launch options, as you would type them in Steam
+        #[arg(long, default_value = "")]
+        options: String,
+        #[command(flatten)]
+        place: Place,
+        /// Close Steam and make the changes without asking
+        #[arg(long)]
+        yes: bool,
+    },
     /// Update MachineCove itself
     Update {
         /// Only say whether there is a new version
@@ -139,6 +154,9 @@ fn main() -> ExitCode {
         Command::Apply { folders, choices, dry_run, yes } => run_apply(&folders, &choices, dry_run, yes),
         Command::Undo { place, yes } => run_undo(&place, yes),
         Command::Restore { backup, place, yes } => run_restore(backup.as_deref(), &place, yes),
+        Command::AddApp { program, name, options, place, yes } => {
+            run_add_app(&Program { name: &name, exe: &program, launch_options: &options }, &place, yes)
+        }
         Command::Update { check, go_back } => run_update(check, go_back),
     };
     match result {
@@ -240,6 +258,19 @@ fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool, yes: bool) -> 
     let control = LinuxSteam::new(&steam.root);
     confirm(&control, yes)?;
     finish(&apply::apply(&job, &plan, &control, &mut |step| say!("{step}..."))?);
+    Ok(())
+}
+
+fn run_add_app(program: &Program, place: &Place, yes: bool) -> Result<()> {
+    let (data, steam) = (data_folder()?, find_steam(place)?);
+    let library = data.join("library.json");
+    let users = steam.users()?;
+    let user = pick_user(&users, None, Library::load(&library)?.last_user)?;
+    say!("This adds {} to Steam for {}.", program.name, describe(user));
+    let control = LinuxSteam::new(&steam.root);
+    confirm(&control, yes)?;
+    let mut progress = |step: &str| say!("{step}...");
+    finish(&apply::add_program(&steam, user.id, &library, &data.join("backups"), program, &control, &mut progress)?);
     Ok(())
 }
 
