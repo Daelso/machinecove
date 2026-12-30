@@ -2963,7 +2963,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "machinecove-core",
@@ -2975,7 +2975,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "machinecove-testkit",
@@ -2984,7 +2984,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -3003,7 +3003,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "gilrs",
@@ -3018,7 +3018,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-release"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "machinecove-engine",
@@ -3027,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-testkit"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "memchr"
