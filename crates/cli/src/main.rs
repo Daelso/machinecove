@@ -1,5 +1,6 @@
 use clap::{Args, Parser, Subcommand};
 use machinecove_core::detect::Verdict;
+use machinecove_core::names::shown;
 use machinecove_core::shortcuts::Field;
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, FileChange, Options, Plan, TakeOver, plan};
@@ -9,6 +10,15 @@ use machinecove_engine::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
+
+/// Prints one line. Names and paths come from untrusted files and must not be able to send codes to the
+/// terminal or fake extra lines, so the finished line has its control characters written out. All
+/// output goes through here, and a format must never contain a line break.
+macro_rules! say {
+    ($($line:tt)*) => {
+        println!("{}", shown(&format!($($line)*)))
+    };
+}
 
 /// Turns folders of Windows games into Steam library entries.
 #[derive(Parser)]
@@ -86,7 +96,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("machinecove: {e}");
+            eprintln!("machinecove: {}", shown(&e.to_string()));
             ExitCode::FAILURE
         }
     }
@@ -104,16 +114,17 @@ fn scan_folders(folders: &Folders) -> Result<Vec<ScanResult>> {
 
 fn run_scan(folders: &Folders, explain: bool) -> Result<()> {
     for result in scan_folders(folders)? {
-        println!("{}", result.root.display());
+        say!("{}", result.root.display());
         if let Some(problem) = &result.problem {
-            println!("  could not be read: {problem}");
+            say!("  could not be read: {problem}");
         }
         let width = result.games.iter().map(|g| g.title.text.chars().count()).max().unwrap_or(0).min(48);
         for game in &result.games {
             print_game(game, width, explain);
         }
         let ready = result.games.iter().filter(|g| g.detection.verdict == Verdict::Sure).count();
-        println!("\n  {ready} ready, {} other", result.games.len() - ready);
+        say!("");
+        say!("  {ready} ready, {} other", result.games.len() - ready);
     }
     Ok(())
 }
@@ -132,12 +143,12 @@ fn print_game(game: &Found, width: usize, explain: bool) {
     };
     let program = game.exe.as_deref().map(inside).unwrap_or_default();
     let details = [program, why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  |  ");
-    println!("  {label:<17} {:<width$}  {details}", game.title.text);
+    say!("  {label:<17} {:<width$}  {details}", game.title.text);
     if explain {
         for candidate in &game.detection.ranked {
-            println!("      {:>4}  {}", candidate.score, candidate.path);
+            say!("      {:>4}  {}", candidate.score, candidate.path);
             for reason in &candidate.reasons {
-                println!("            {:+}  {}", reason.points, reason.text);
+                say!("            {:+}  {}", reason.points, reason.text);
             }
         }
     }
@@ -211,32 +222,37 @@ fn take_over(asked: &[String]) -> Result<TakeOver> {
 
 fn print_plan(plan: &Plan, steam: &Steam, user: &User, users: &[User]) {
     let tools = steam.tools().0;
-    println!("Dry run: nothing has been changed.\n");
-    println!("Steam    {}", steam.root.display());
+    say!("Dry run: nothing has been changed.");
+    say!("");
+    say!("Steam    {}", steam.root.display());
     let others: Vec<String> = users.iter().filter(|u| u.id != user.id).map(describe).collect();
     let choice = if others.is_empty() { String::new() } else { format!("   (--user can pick: {})", others.join(", ")) };
-    println!("Account  {}{choice}", describe(user));
+    say!("Account  {}{choice}", describe(user));
 
-    println!("\nWould change");
+    say!("");
+    say!("Would change");
     if plan.changes.is_empty() {
-        println!("  nothing; Steam is up to date");
+        say!("  nothing; Steam is up to date");
     }
     for change in &plan.changes {
         print_change(change, &tools);
     }
     if !plan.notes.is_empty() {
-        println!("\nLeft alone");
+        say!("");
+        say!("Left alone");
         for note in &plan.notes {
-            println!("  {}: {}", note.title, note.text);
+            say!("  {}: {}", note.title, note.text);
         }
     }
     if !plan.problems.is_empty() {
-        println!("\nTo sort out before applying");
+        say!("");
+        say!("To sort out before applying");
         for problem in &plan.problems {
-            println!("  {problem}");
+            say!("  {problem}");
         }
     }
-    println!("\nFiles");
+    say!("");
+    say!("Files");
     print_file(&plan.shortcuts);
     print_file(&plan.config);
 }
@@ -248,16 +264,16 @@ fn print_change(change: &Change, tools: &[Tool]) {
     };
     match change {
         Change::Add { app_id, title, exe, start_dir, launch_options, tool: name, old_prefix } => {
-            println!("  + add {title}");
-            println!("      ID        {app_id}");
-            println!("      Program   {exe}");
-            println!("      Start in  {start_dir}");
+            say!("  + add {title}");
+            say!("      ID        {app_id}");
+            say!("      Program   {exe}");
+            say!("      Start in  {start_dir}");
             if !launch_options.is_empty() {
-                println!("      Options   {launch_options}");
+                say!("      Options   {launch_options}");
             }
-            println!("      Proton    {}", tool(name));
+            say!("      Proton    {}", tool(name));
             if *old_prefix {
-                println!("      Saves     Proton data with this ID already exists and will be used");
+                say!("      Saves     Proton data with this ID already exists and will be used");
             }
         }
         Change::Update { title, field, from, to, .. } => {
@@ -268,21 +284,25 @@ fn print_change(change: &Change, tools: &[Tool]) {
                 Field::Icon => "icon",
                 Field::LaunchOptions => "launch options",
             };
-            println!("  ~ change {title}: {field}\n      from  {from}\n      to    {to}");
+            say!("  ~ change {title}: {field}");
+            say!("      from  {from}");
+            say!("      to    {to}");
         }
         Change::TakeOver { app_id, title, exe } => {
-            println!(
-                "  = manage {title}, which you added yourself\n      ID        {app_id} (kept)\n      Program   {exe}"
-            );
+            say!("  = manage {title}, which you added yourself");
+            say!("      ID        {app_id} (kept)");
+            say!("      Program   {exe}");
         }
         Change::SetTool { title, from, to, .. } => {
             let from = from.as_deref().map_or("Steam's default".to_string(), tool);
-            println!("  ~ change {title}: Proton\n      from  {from}\n      to    {}", tool(to));
+            say!("  ~ change {title}: Proton");
+            say!("      from  {from}");
+            say!("      to    {}", tool(to));
         }
         Change::Remove { app_id, title, .. } => {
-            println!(
-                "  - remove {title}\n      ID        {app_id}\n      Saves     kept (its Proton data is not deleted)"
-            );
+            say!("  - remove {title}");
+            say!("      ID        {app_id}");
+            say!("      Saves     kept (its Proton data is not deleted)");
         }
     }
 }
@@ -295,5 +315,5 @@ fn print_file(file: &FileChange) {
     } else {
         format!("{} -> {} bytes, after a backup", file.before.len(), file.after.len())
     };
-    println!("  {}  ({what})", file.path.display());
+    say!("  {}  ({what})", file.path.display());
 }

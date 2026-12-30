@@ -286,12 +286,25 @@ fn a_damaged_file_stops_everything() {
 }
 
 #[test]
-fn a_path_steam_cannot_store_is_a_note_not_a_broken_shortcut() {
-    let w = World::new();
-    w.add("The \"Best\" Game");
+fn paths_that_could_run_as_a_command_are_not_added() {
+    let mut w = World::new();
+    w.options.include_uncertain = true;
+    let bad =
+        ["The \"Best\" Game", "Game $(touch x)", "Game $HOME", "Game `id`", "Game\\", "Game\nTwo", "Game\u{1b}[2J"];
+    for name in bad {
+        w.add(name);
+    }
+    for fine in ["Bob's Game; & | < > * ? #1 (50%!)", "東方紅魔郷"] {
+        w.add(fine);
+    }
     let plan = w.plan();
-    assert_eq!(plan.changes.len(), 1);
-    assert!(plan.notes.iter().any(|n| n.text.contains("quote mark")), "{:#?}", plan.notes);
+    assert_eq!(plan.changes.len(), 3, "{:#?}", plan.changes);
+    assert_eq!(
+        plan.notes.iter().filter(|n| n.text.contains("rename the folder")).count(),
+        bad.len(),
+        "{:#?}",
+        plan.notes
+    );
 }
 
 #[test]

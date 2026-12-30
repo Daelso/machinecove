@@ -85,7 +85,7 @@ impl Shortcuts {
     }
 
     pub fn add(&mut self, new: &NewShortcut) {
-        let text = |k: &str, v: &str| Entry::new(k, Value::Str(v.as_bytes().to_vec()));
+        let text = |k: &str, v: &str| Entry::new(k, string(v));
         let int = |k: &str, v: i32| Entry::new(k, Value::Int(v));
         // Same fields and order as Steam writes itself.
         let fields = vec![
@@ -122,7 +122,7 @@ impl Shortcuts {
         else {
             return false;
         };
-        let value = Value::Str(value.as_bytes().to_vec());
+        let value = string(value);
         match fields.iter_mut().find(|e| e.is(field.key())) {
             Some(entry) => entry.value = value,
             None => fields.push(Entry::new(field.key(), value)),
@@ -156,6 +156,11 @@ impl Shortcuts {
             _ => None,
         }
     }
+}
+
+/// A zero byte ends text in this format, so one inside a value would corrupt everything after it.
+fn string(s: &str) -> Value {
+    Value::Str(s.bytes().filter(|b| *b != 0).collect())
 }
 
 fn index(entry: &Entry) -> Option<u32> {

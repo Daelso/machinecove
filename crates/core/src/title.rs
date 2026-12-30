@@ -1,6 +1,6 @@
 //! Turning folder names and version info into titles worth showing on a cover.
 
-use crate::names::{Likeness, likeness, squash, words};
+use crate::names::{Likeness, is_unsafe_to_show, likeness, squash, words};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -85,7 +85,7 @@ const NOT_TITLES: &[&str] = &[
 
 /// The product name, tidied, if it says something about the game.
 pub fn meaningful_product(raw: &str) -> Option<String> {
-    let text: String = raw.chars().filter(|c| !matches!(c, '™' | '®' | '©' | '\0')).collect();
+    let text: String = visible(raw).chars().filter(|c| !matches!(c, '™' | '®' | '©')).collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let squashed = squash(&text);
     let junk = squashed.chars().count() < 2
@@ -118,6 +118,11 @@ pub fn choose(folder: &str, product: Option<&str>) -> Title {
 
 /// "Some.Game.v1.2-GROUP" becomes "Some Game".
 pub fn clean_folder_name(raw: &str) -> String {
+    let raw = visible(raw);
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return "Unnamed game".to_string();
+    }
     let name = drop_tag_brackets(raw);
     let dotted = !name.contains(' ');
     let name = if dotted { drop_group_suffix(&name).to_string() } else { name };
@@ -149,6 +154,11 @@ pub fn clean_folder_name(raw: &str) -> String {
     }
     let text = text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '_' | '.' | ','));
     if text.is_empty() { raw.trim().to_string() } else { text.to_string() }
+}
+
+/// The name with control codes and similar characters replaced by spaces.
+fn visible(raw: &str) -> String {
+    raw.chars().map(|c| if is_unsafe_to_show(c) { ' ' } else { c }).collect()
 }
 
 /// Splits a name into words. Without spaces, dots and underscores do that job, except inside numbers.

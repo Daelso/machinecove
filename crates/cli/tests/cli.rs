@@ -119,3 +119,19 @@ fn no_steam_and_no_folder_are_plain_errors() {
     assert!(demo.fails(&["scan", "Nowhere"]).contains("Nowhere"));
     assert!(demo.fails(&["apply", "Games", "--dry-run", "--steam-root", "Games"]).contains("no Steam installation"));
 }
+
+#[test]
+fn file_names_cannot_send_codes_to_the_terminal() {
+    let demo = Demo::new();
+    let games = demo.dir.path().join("Games");
+    write(
+        games.join("Bad\u{1b}[2J\u{202e}Name/ga\u{1b}]0;x\u{7}me.exe"),
+        FakeExe::gui().product("Q\u{1b}[31m Quest").build(),
+    )
+    .unwrap();
+    write(games.join("Copying/a\u{1b}[2J.pak.filepart"), "x").unwrap();
+    let mut out = demo.ok(&["scan", "Games", "--settle", "0", "--explain"]);
+    out += &demo.ok(&["apply", "Games", "--dry-run", "--settle", "0", "--include-uncertain"]);
+    out += &demo.fails(&["scan", "No\u{1b}[2Jwhere"]);
+    assert!(!out.chars().any(|c| (c.is_control() && c != '\n') || c == '\u{202e}'), "{out:?}");
+}

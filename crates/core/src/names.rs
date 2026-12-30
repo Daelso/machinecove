@@ -1,5 +1,23 @@
 //! Comparing names that people and programs spell differently.
 
+/// Characters that act on the display instead of showing something: control codes, and marks that
+/// reverse the reading direction. Names come from untrusted files, so these must not pass through.
+pub fn is_unsafe_to_show(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The text with every such character written out, as in `\u{1b}`.
+pub fn shown(s: &str) -> String {
+    s.chars().fold(String::with_capacity(s.len()), |mut out, c| {
+        if is_unsafe_to_show(c) {
+            out.extend(c.escape_unicode())
+        } else {
+            out.push(c)
+        }
+        out
+    })
+}
+
 /// Only letters and digits, in lower case: "Hollow_Knight" and "hollow knight" both give "hollowknight".
 pub fn squash(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()

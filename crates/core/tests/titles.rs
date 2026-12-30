@@ -85,3 +85,13 @@ fn no_product_name_means_the_folder_name() {
     assert_eq!(choose("Old_Disc_Game", Some("UnrealEngine")).text, "Old Disc Game");
     assert_eq!(choose("Old_Disc_Game", None).text, "Old Disc Game");
 }
+
+#[test]
+fn hidden_control_characters_never_reach_a_title() {
+    let nasty = "Moon\u{1b}[2J\u{202e} Quest\nDeluxe\u{7}";
+    for title in [choose("Moon Quest", Some(nasty)).text, clean_folder_name(nasty), clean_folder_name("\u{1b}")] {
+        assert!(!title.chars().any(|c| c.is_control() || c == '\u{202e}'), "{title:?}");
+    }
+    // Joining marks that real scripts and emoji need are kept.
+    assert_eq!(clean_folder_name("\u{645}\u{6cc}\u{200c}\u{62e} Game"), "\u{645}\u{6cc}\u{200c}\u{62e} Game");
+}

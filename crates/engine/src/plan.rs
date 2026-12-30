@@ -9,6 +9,7 @@ use crate::{Error, Result};
 use machinecove_core::appid;
 use machinecove_core::compat;
 use machinecove_core::detect::Verdict;
+use machinecove_core::names::{is_unsafe_to_show, shown};
 use machinecove_core::shortcuts::{Field, NewShortcut, Shortcut, Shortcuts};
 use machinecove_core::title::same_game;
 use std::collections::BTreeSet;
@@ -487,8 +488,10 @@ impl Planner<'_> {
             self.note(title, "its path contains characters that are not valid text; rename the folder to add it");
             return None;
         };
-        if path.contains('"') {
-            self.note(title, "its path contains a quote mark (\"), which Steam's shortcut format cannot hold safely; rename the folder to add it");
+        // Steam starts games through a shell, where these keep their meaning even inside quotes.
+        if let Some(c) = path.chars().find(|c| matches!(c, '"' | '$' | '`' | '\\') || is_unsafe_to_show(*c)) {
+            let c = shown(&c.to_string());
+            self.note(title, format!("its path contains {c}, which could be run as a command when Steam starts the game; rename the folder to add it"));
             return None;
         }
         Some(Target { exe: format!("\"{path}\""), start_dir: format!("\"{folder}\"") })
