@@ -2,6 +2,7 @@
 
 use machinecove_engine::album::Album;
 use machinecove_engine::apply::{Job, Program, Restart, add_program, apply, undo, whole_files};
+use machinecove_engine::art::Look;
 use machinecove_engine::backup;
 use machinecove_engine::control::{Mode, State, SteamControl};
 use machinecove_engine::cove::Cove;
@@ -463,4 +464,93 @@ fn a_running_steam_is_asked_to_show_missing_covers_at_once() {
         let asked: &[&str] = if running { &["show"] } else { &[] };
         assert_eq!(*steam.log.borrow(), asked, "Steam must not be closed for a cover");
     }
+}
+
+#[test]
+fn a_new_cover_needs_no_restart_and_undo_takes_it_away() {
+    use machinecove_engine::art::{Match, Pick};
+    use machinecove_engine::cove::Dressed;
+    for (listens, running) in [(true, true), (false, true), (true, false)] {
+        let mut w = World::new();
+        let steam = Pretend { listens, ..Pretend::new() };
+        let data = w.library.parent().unwrap().to_path_buf();
+        let album = Album::new(&data, &w.dir.path().join("cache"));
+        let user = RECENT_USER;
+        let cove = |w: &World, f: &dyn Fn(&Cove)| {
+            f(&Cove { steam: &w.steam, user, data: &data, album: &album, web: &NoInternet, control: &steam });
+        };
+        let mut picture = std::io::Cursor::new(vec![]);
+        image::RgbImage::from_pixel(20, 30, image::Rgb([0, 0, 200]))
+            .write_to(&mut picture, image::ImageFormat::Png)
+            .unwrap();
+        let name = album.shelf().keep(picture.get_ref()).unwrap();
+        let picked = album.shelf().read(&name).unwrap();
+        let place = w.scans[0].games.iter().find(|g| g.exe.is_some()).unwrap().place.clone();
+        w.options.choices.entry(place.clone()).or_default().look.cover = Some(Pick::Picked(name));
+        let grid = w.steam.shortcuts_path(user).with_file_name("grid");
+        let covers = || -> Vec<Vec<u8>> {
+            let files = fs::read_dir(&grid).into_iter().flatten().flatten().map(|e| e.path());
+            files
+                .filter(|p| p.file_stem().unwrap().to_str().unwrap().ends_with('p'))
+                .map(|p| fs::read(p).unwrap())
+                .collect()
+        };
+
+        cove(&w, &|cove| {
+            let plan = cove.preview(&w.scans, &w.options).unwrap();
+            assert_eq!(cove.dress(&plan, &place).unwrap(), Dressed::NotYet);
+            assert!(covers().is_empty(), "a game that is not in Steam gets no files there");
+            cove.apply(&w.scans, &w.options, &plan, &mut |_| {}).unwrap();
+            assert!(covers().contains(&picked), "it comes along with the game");
+        });
+
+        w.options.choices.get_mut(&place).unwrap().look.cover = Some(Pick::Painted);
+        steam.running.set(running);
+        steam.log.borrow_mut().clear();
+        cove(&w, &|cove| {
+            let plan = cove.preview(&w.scans, &w.options).unwrap();
+            assert_eq!(plan.changes, vec![], "a cover is not a change to Steam's lists");
+            // The store's other pictures are still to come, because there is no internet.
+            let done = Dressed::Done { shown: listens && running, offline: true };
+            assert_eq!(cove.dress(&plan, &place).unwrap(), done);
+            assert!(!covers().contains(&picked));
+            assert!(steam.log.borrow().iter().all(|l| *l == "show"), "Steam must not be closed");
+        });
+
+        // Another store game cannot be fetched now, and nothing is lost over it.
+        let before = covers();
+        w.options.choices.get_mut(&place).unwrap().look =
+            Look { store: Some(Match::App(5)), cover: Some(Pick::Painted) };
+        cove(&w, &|cove| {
+            let plan = cove.preview(&w.scans, &w.options).unwrap();
+            assert!(matches!(cove.dress(&plan, &place).unwrap(), Dressed::Done { offline: true, .. }));
+            assert_eq!(covers(), before);
+            steam.running.set(true);
+            cove.undo(&mut |_| {}).unwrap();
+            assert_eq!(fs::read_dir(&grid).unwrap().count(), 0);
+        });
+    }
+}
+
+#[test]
+fn a_cover_set_in_steam_is_reported_and_kept() {
+    use machinecove_engine::art::Pick;
+    use machinecove_engine::cove::Dressed;
+    let mut w = World::new();
+    let (steam, data) = (Pretend::new(), w.library.parent().unwrap().to_path_buf());
+    let album = Album::new(&data, &w.dir.path().join("cache"));
+    let place = w.scans[0].games.iter().find(|g| g.exe.is_some()).unwrap().place.clone();
+    let user = RECENT_USER;
+    let cove = Cove { steam: &w.steam, user, data: &data, album: &album, web: &NoInternet, control: &steam };
+    let plan = cove.preview(&w.scans, &w.options).unwrap();
+    cove.apply(&w.scans, &w.options, &plan, &mut |_| {}).unwrap();
+    let id = plan.library.games.iter().find(|g| g.place == place).unwrap().app_id;
+    let file = w.steam.shortcuts_path(user).with_file_name("grid").join(format!("{id}p.png"));
+    fs::write(&file, "mine").unwrap();
+    w.options.choices.entry(place.clone()).or_default().look.cover = Some(Pick::Painted);
+    let plan = cove.preview(&w.scans, &w.options).unwrap();
+    assert_eq!(cove.dress(&plan, &place).unwrap(), Dressed::Theirs);
+    assert_eq!(fs::read(&file).unwrap(), b"mine");
+    cove.undo(&mut |_| {}).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"mine");
 }

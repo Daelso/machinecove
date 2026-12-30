@@ -2,6 +2,7 @@
 //!
 //! A dry run prints a [`Plan`]; a real apply writes the same plan. Neither decides anything itself.
 
+use crate::art::Look;
 use crate::library::{Game, Library, Written};
 use crate::scan::{Found, ScanResult};
 use crate::steam::{Steam, Tool, read_or_empty, resolve_tool};
@@ -51,6 +52,7 @@ pub struct Choice {
     pub tool: Option<String>,
     /// Add it even if it is uncertain, was removed in Steam or was added by hand; or never add it.
     pub include: Option<bool>,
+    pub look: Look,
 }
 
 /// Where a game stands, for the user to see.
@@ -157,6 +159,8 @@ pub struct Plan {
     /// Managed games whose folder is gone.
     pub missing: Vec<String>,
     app_ids: BTreeSet<u32>,
+    /// What the user chose for pictures, by the game's folder.
+    pub(crate) looks: BTreeMap<PathBuf, Look>,
     /// Reasons a real apply must not go ahead yet.
     pub problems: Vec<String>,
     pub shortcuts: FileChange,
@@ -244,6 +248,7 @@ pub fn plan(steam: &Steam, user: u32, library: &Library, scans: &[ScanResult], o
         games: planner.games,
         missing: planner.missing,
         app_ids: planner.shortcuts.list().iter().map(|s| s.app_id).collect(),
+        looks: options.choices.iter().map(|(place, c)| (place.clone(), c.look.clone())).collect(),
         problems,
         shortcuts: FileChange { path: shortcuts_path, before: shortcuts_before, after: shortcuts_after },
         config: FileChange { path: config_path, before: config_before, after: config_after },

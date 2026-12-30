@@ -23,6 +23,9 @@ pub struct Settings {
     /// Take games out of Steam when their folder is gone.
     #[serde(default)]
     pub remove_missing: bool,
+    /// Where the user last picked a picture from.
+    #[serde(default)]
+    pub picture_folder: Option<PathBuf>,
     #[serde(default)]
     pub choices: BTreeMap<PathBuf, Choice>,
 }
@@ -35,6 +38,7 @@ impl Default for Settings {
             user: None,
             tool: None,
             remove_missing: false,
+            picture_folder: None,
             choices: BTreeMap::new(),
         }
     }

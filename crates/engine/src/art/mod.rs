@@ -1,18 +1,18 @@
-//! Pictures for games: found in Steam's own store without a key, or painted.
+//! Pictures for games: found in Steam's own store without a key, picked by the user, or painted.
 
+pub mod griddb;
 pub mod painted;
+pub mod picked;
+pub mod store;
 
 use crate::steam::Steam;
 use crate::web::Download;
 use crate::{Error, Result, files};
-use machinecove_core::title::same_game;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SEARCH: &str = "https://api.steampowered.com/IStoreQueryService/SearchSuggestions/v1/?input_json=";
-const PICTURES: &str = "https://shared.akamai.steamstatic.com/store_item_assets/";
 const LARGEST: u64 = 20 * 1024 * 1024;
 /// A game the store does not know may appear there later.
 const ASK_AGAIN: Duration = Duration::from_secs(14 * 24 * 60 * 60);
@@ -32,7 +32,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Cover, Self::Wide, Self::Hero, Self::Logo];
+    pub const ALL: [Self; 4] = [Self::Cover, Self::Wide, Self::Hero, Self::Logo];
 
     /// What Steam puts after the app ID in the file's name.
     fn suffix(self) -> &'static str {
@@ -52,73 +52,48 @@ impl Kind {
             Self::Logo => "logo",
         }
     }
+
+    /// Which picture of a shortcut this file is.
+    pub(crate) fn of(file: &Path, app_id: u32) -> Option<Self> {
+        let name = file.file_stem()?.to_str()?;
+        Self::ALL.into_iter().find(|kind| name == format!("{app_id}{}", kind.suffix()))
+    }
+}
+
+/// Which game in Steam's store a game's pictures come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Match {
+    /// The one with the same title, if that is clear.
+    #[default]
+    Automatic,
+    App(u32),
+    /// It is not in the store.
+    Nothing,
+}
+
+/// Where one of a game's pictures comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pick {
+    /// From the store, or painted if the store has none.
+    #[default]
+    Automatic,
+    Painted,
+    /// One on the [`picked::Shelf`].
+    Picked(String),
+}
+
+/// What the user chose for a game's pictures. `None` where nothing was ever chosen.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub store: Option<Match>,
+    pub cover: Option<Pick>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
     pub kind: Kind,
     pub bytes: Vec<u8>,
-}
-
-#[derive(Deserialize)]
-struct Answer {
-    response: Response,
-}
-
-#[derive(Deserialize)]
-struct Response {
-    #[serde(default)]
-    store_items: Vec<Item>,
-}
-
-#[derive(Deserialize)]
-struct Item {
-    /// 0 is a game. Others are demos, soundtracks and extras.
-    #[serde(default, rename = "type")]
-    kind: u32,
-    #[serde(default)]
-    appid: u32,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    assets: Assets,
-}
-
-#[derive(Deserialize, Default)]
-struct Assets {
-    #[serde(default)]
-    asset_url_format: String,
-    library_capsule_2x: Option<String>,
-    library_capsule: Option<String>,
-    header_2x: Option<String>,
-    header: Option<String>,
-    library_hero_2x: Option<String>,
-    library_hero: Option<String>,
-}
-
-impl Item {
-    fn addresses(self) -> Vec<(Kind, String)> {
-        let a = self.assets;
-        let mut all: Vec<(Kind, String)> = [
-            (Kind::Cover, a.library_capsule_2x.or(a.library_capsule)),
-            (Kind::Wide, a.header_2x.or(a.header)),
-            (Kind::Hero, a.library_hero_2x.or(a.library_hero)),
-        ]
-        .into_iter()
-        .filter_map(|(kind, file)| {
-            let file = file?;
-            let path = a.asset_url_format.replace("${FILENAME}", &file);
-            let plain = |c: char| c.is_ascii_alphanumeric() || "/._-?=".contains(c);
-            let safe = path.contains(&file) && path.chars().all(plain) && !path.contains("..");
-            safe.then(|| (kind, format!("{PICTURES}{path}")))
-        })
-        .collect();
-        // The store does not list logos, but most games have one here.
-        if !all.is_empty() && self.appid != 0 {
-            all.push((Kind::Logo, format!("{PICTURES}steam/apps/{}/logo.png", self.appid)));
-        }
-        all
-    }
 }
 
 /// Finds pictures and keeps them, so that they load at once and without internet next time.
@@ -134,7 +109,7 @@ impl Gallery {
 
     /// Every picture for a title. A game the store does not know gets a painted cover.
     pub fn pictures(&self, title: &str, web: &dyn Download) -> Result<Vec<Picture>> {
-        Ok(Self::or_painted(self.from_store(title, web)?, title))
+        Ok(Self::or_painted(self.from_store(title, Match::Automatic, web)?, title))
     }
 
     /// Adds painted covers to a set that has no cover.
@@ -151,16 +126,24 @@ impl Gallery {
     }
 
     /// Only the store's own pictures, or none.
-    pub fn from_store(&self, title: &str, web: &dyn Download) -> Result<Vec<Picture>> {
-        let folder = self.folder.join(folder_name(title));
+    pub fn from_store(&self, title: &str, game: Match, web: &dyn Download) -> Result<Vec<Picture>> {
+        let folder = match game {
+            Match::Automatic => self.folder.join(folder_name(title)),
+            Match::App(id) => self.folder.join(format!("store-{id}")),
+            Match::Nothing => return Ok(Vec::new()),
+        };
         if let Some(kept) = kept(&folder) {
             return Ok(kept);
         }
+        let addresses = match game {
+            Match::App(id) => store::addresses_of(id, web)?,
+            _ => store::addresses(title, web)?,
+        };
         let mut found = Vec::new();
-        for (kind, address) in search(title, web)? {
+        for (kind, address) in addresses {
             // Without the extra pictures the cover is still good, but a failure means trying again later.
             if let Some(bytes) = web.get(&address, LARGEST)?
-                && extension(&bytes).is_some()
+                && picked::is_sensible(&bytes)
             {
                 found.push(Picture { kind, bytes });
             }
@@ -243,108 +226,4 @@ pub(crate) fn extension(bytes: &[u8]) -> Option<&'static str> {
 fn folder_name(title: &str) -> String {
     let readable: String = title.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(40).collect();
     format!("{readable}-{:08x}", machinecove_core::appid::calculate("", title))
-}
-
-fn search(title: &str, web: &dyn Download) -> Result<Vec<(Kind, String)>> {
-    let query = serde_json::json!({
-        "context": { "language": "english", "country_code": "US" },
-        "search_term": title,
-        "max_results": 8,
-        "data_request": { "include_assets": true },
-    });
-    let answer = web.get(&format!("{SEARCH}{}", escape(&query.to_string())), 1024 * 1024)?.unwrap_or_default();
-    Ok(pick(&answer, title)?.map(Item::addresses).unwrap_or_default())
-}
-
-/// The store's entry for this title, if it is clear which one that is.
-fn pick(answer: &[u8], title: &str) -> Result<Option<Item>> {
-    let answer: Answer =
-        serde_json::from_slice(answer).map_err(|e| Error::new(format!("Steam's store gave an odd answer: {e}")))?;
-    let mut games: Vec<Item> = answer.response.store_items.into_iter().filter(|i| i.kind == 0).collect();
-    // A wrong cover is worse than none. Without the same title, a longer name such as "The Final Cut"
-    // edition counts only if no other game in the store could be meant.
-    Ok(match games.iter().position(|i| same_game(&i.name, title)) {
-        Some(at) => Some(games.swap_remove(at)),
-        None => {
-            games.retain(|i| continues(&i.name, title));
-            if games.len() == 1 { games.pop() } else { None }
-        }
-    })
-}
-
-/// Whether a store name is this title followed by a subtitle or an edition.
-fn continues(name: &str, title: &str) -> bool {
-    [":", " - ", " – ", " — ", " ("]
-        .iter()
-        .flat_map(|mark| name.match_indices(mark))
-        .any(|(at, _)| name.get(..at).is_some_and(|start| same_game(start, title)))
-}
-
-fn escape(text: &str) -> String {
-    text.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(kind: u32, name: &str, format: &str, file: &str) -> String {
-        format!(
-            r#"{{"type":{kind},"name":"{name}","assets":{{"asset_url_format":"{format}","library_capsule_2x":"{file}"}}}}"#
-        )
-    }
-
-    fn find(items: &[String], title: &str) -> Option<String> {
-        let answer = format!(r#"{{"response":{{"store_items":[{}]}}}}"#, items.join(","));
-        let all = pick(answer.as_bytes(), title).unwrap()?.addresses();
-        all.into_iter().find(|(kind, _)| *kind == Kind::Cover).map(|(_, address)| address)
-    }
-
-    #[test]
-    fn only_the_same_game_gives_a_cover() {
-        let format = "steam/apps/1/${FILENAME}?t=5";
-        let items = [
-            item(11, "Darkwood", format, "soundtrack.jpg"),
-            item(0, "Darkwood 2", format, "two.jpg"),
-            item(0, "Darkwood", format, "ab/one.jpg"),
-        ];
-        let expected = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1/ab/one.jpg?t=5";
-        assert_eq!(find(&items, "Darkwood").as_deref(), Some(expected));
-        assert_eq!(find(&items, "Dark"), None);
-        assert!(pick(br#"{"response":{}}"#, "Darkwood").unwrap().is_none());
-        assert!(pick(b"<html>", "Darkwood").is_err());
-    }
-
-    #[test]
-    fn a_longer_store_name_counts_when_it_is_the_only_one() {
-        let format = "steam/apps/1/${FILENAME}";
-        let game = |name: &str| item(0, name, format, "a.jpg");
-        for (title, name) in [
-            ("Disco Elysium", "Disco Elysium - The Final Cut"),
-            ("Sea of Stars", "Sea of Stars: Sunset Edition"),
-            ("The Witcher 3", "The Witcher 3: Wild Hunt — Remastered"),
-            ("The Witcher 3 Wild Hunt", "The Witcher 3: Wild Hunt — Remastered"),
-            ("Dark Souls III", "DARK SOULS™ III"),
-        ] {
-            assert!(find(&[game("Something Else"), game(name)], title).is_some(), "{title}");
-        }
-        assert_eq!(find(&[game("Halo: Reach"), game("Halo: Infinite")], "Halo"), None);
-        assert_eq!(find(&[game("Darkwood 2")], "Darkwood"), None, "a sequel is another game");
-        assert_eq!(find(&[item(4, "Halo: Reach", format, "a.jpg")], "Halo"), None);
-    }
-
-    #[test]
-    fn an_address_that_leads_elsewhere_is_ignored() {
-        for (format, file) in [("steam/../${FILENAME}", "a.jpg"), ("x@evil/${FILENAME}", "a.jpg"), ("steam/x", "a.jpg")]
-        {
-            assert_eq!(find(&[item(0, "Darkwood", format, file)], "Darkwood"), None, "{format}");
-        }
-    }
-
-    #[test]
-    fn titles_are_escaped_in_the_address() {
-        assert_eq!(escape("a&b é"), "a%26b%20%C3%A9");
-    }
 }

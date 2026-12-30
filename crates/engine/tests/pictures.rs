@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use machinecove_engine::album::{Album, Titled};
-use machinecove_engine::art::{Gallery, Kind, give, painted};
+use machinecove_engine::art::{Gallery, Kind, Look, give, painted};
 use machinecove_engine::steam::Steam;
 use machinecove_engine::web::Download;
 use machinecove_engine::{Error, Result};
@@ -75,7 +75,7 @@ impl World {
 
     /// Finds and places the pictures for shortcut 99.
     fn illustrate(&self, title: &str, shop: &Shop) -> usize {
-        let games = [Titled { app_id: 99, title: title.into() }];
+        let games = [Titled { app_id: 99, title: title.into(), look: Look::default() }];
         let found = self.album().gather(&self.steam, RECENT_USER, &games, shop, &|| {});
         self.album().place(&self.steam, RECENT_USER, &found).unwrap()
     }
@@ -150,8 +150,12 @@ fn a_file_that_is_not_a_picture_is_not_used() {
     let w = World::new();
     let mut shop = shop();
     shop.files.insert(format!("{STORE}/7/h/hero.jpg?t=1"), b"<html>".to_vec());
+    // One that claims to be 40000 pixels wide.
+    let mut huge = picture(true);
+    huge[16..20].copy_from_slice(&40_000_u32.to_be_bytes());
+    shop.files.insert(format!("{STORE}/7/logo.png"), huge);
     let set = w.gallery().pictures("Darkwood", &shop).unwrap();
-    assert!(set.iter().all(|p| p.kind != Kind::Hero) && set.len() == 3);
+    assert!(set.iter().all(|p| !matches!(p.kind, Kind::Hero | Kind::Logo)) && set.len() == 2);
 }
 
 #[test]
@@ -208,7 +212,8 @@ fn a_corrected_title_gets_new_pictures_unless_the_user_chose_their_own() {
 fn without_internet_the_store_is_not_asked_again_and_again() {
     let w = World::new();
     let shop = Shop { offline: true, ..shop() };
-    let games: Vec<Titled> = (0..50).map(|i| Titled { app_id: i, title: format!("Game {i}") }).collect();
+    let games: Vec<Titled> =
+        (0..50).map(|i| Titled { app_id: i, title: format!("Game {i}"), look: Look::default() }).collect();
     let found = w.album().gather(&w.steam, RECENT_USER, &games, &shop, &|| {});
     assert_eq!(found.len(), 50);
     assert!(shop.asked.lock().unwrap().len() <= 8);

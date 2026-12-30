@@ -13,6 +13,7 @@ pub mod errand;
 pub mod error;
 mod files;
 pub mod here;
+pub mod key;
 pub mod library;
 pub mod live;
 pub mod plan;

@@ -375,6 +375,7 @@ fn choices_for_a_new_game_are_used_and_remembered() {
         exe: Some(other.clone()),
         tool: Some("GE-Proton10-1".into()),
         include: None,
+        ..Choice::default()
     };
     w.options.choices.insert(w.games.join(FFR), choice);
     let plan = w.apply();

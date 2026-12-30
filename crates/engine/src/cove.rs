@@ -1,16 +1,18 @@
 //! The whole job for one Steam account: the change to Steam's files together with the pictures.
 
-use crate::album::{Album, Set, Titled};
+use crate::album::{Album, Set, Standing, Titled};
 use crate::apply::{self, Job, Outcome, Program, Progress};
-use crate::art::{self, Kind, Picture};
+use crate::art::{self, Kind, Look, Picture};
 use crate::backup;
 use crate::control::SteamControl;
+use crate::library::Game;
 use crate::live::Shown;
 use crate::plan::{Options, Plan};
 use crate::scan::ScanResult;
 use crate::steam::Steam;
 use crate::web::Download;
 use crate::{Error, Result};
+use machinecove_core::shortcuts::Shortcuts;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -32,6 +34,21 @@ pub struct Done {
     pub pictures: usize,
     /// Whether Steam shows them already. If not, it does after its next start.
     pub shown: bool,
+}
+
+/// What came of a new choice of pictures for one game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dressed {
+    /// The game is not in Steam yet. Its pictures go along when it is added.
+    NotYet,
+    /// The user set a cover in Steam, so nothing was changed.
+    Theirs,
+    Done {
+        /// Whether Steam shows it already. If not, it does after its next start.
+        shown: bool,
+        /// Some pictures have to wait until the store can be reached.
+        offline: bool,
+    },
 }
 
 impl Cove<'_> {
@@ -70,16 +87,42 @@ impl Cove<'_> {
     /// Asks a running Steam to show the pictures of these games now, and tells whether it did.
     pub fn show(&self, games: &[Titled]) -> bool {
         let running = self.control.state().is_ok_and(|s| s.steam_running);
-        let shown: Vec<Shown> = games
-            .iter()
-            .flat_map(|g| {
-                [Kind::Cover, Kind::Wide, Kind::Hero, Kind::Logo].into_iter().filter_map(|kind| {
-                    let file = art::in_steam(self.steam, self.user, g.app_id, kind)?;
-                    Some(Shown { app_id: g.app_id, title: g.title.clone(), kind, file })
-                })
-            })
-            .collect();
+        let shown: Vec<Shown> = games.iter().flat_map(|g| self.pictures(g.app_id, &g.title, &Kind::ALL)).collect();
         running && !shown.is_empty() && self.control.show(&shown).is_ok()
+    }
+
+    fn pictures(&self, app_id: u32, title: &str, kinds: &[Kind]) -> Vec<Shown> {
+        let shown = |kind: &Kind| {
+            let file = art::in_steam(self.steam, self.user, app_id, *kind)?;
+            Some(Shown { app_id, title: title.to_string(), kind: *kind, file })
+        };
+        kinds.iter().filter_map(shown).collect()
+    }
+
+    /// Gives one game the pictures the user just chose for it. Steam's own lists stay as they are, so Steam can
+    /// keep running.
+    pub fn dress(&self, plan: &Plan, place: &Path) -> Result<Dressed> {
+        let list = &plan.shortcuts;
+        let now = Shortcuts::parse(&list.before).map_err(|e| Error::at(&list.path, e))?.list();
+        let game = plan.library.games.iter().find(|g| g.place == place && g.written.contains_key(&plan.user));
+        let Some((game, shortcut)) = game.and_then(|g| Some((g, now.iter().find(|s| s.app_id == g.app_id)?))) else {
+            return Ok(Dressed::NotYet);
+        };
+        if self.album.standing(self.steam, self.user, game.app_id) == Standing::Theirs {
+            return Ok(Dressed::Theirs);
+        }
+        let there = |kind: &Kind| art::in_steam(self.steam, self.user, game.app_id, *kind).is_some();
+        let before: Vec<Kind> = Kind::ALL.into_iter().filter(there).collect();
+        let sets = self.album.gather(self.steam, self.user, &[titled(game, plan)], self.web, &|| {});
+        self.album.place(self.steam, self.user, &sets)?;
+        let kinds: Vec<Kind> = sets.iter().flat_map(|s| s.kinds()).copied().collect();
+        // Steam takes new pictures while it runs, but goes on showing one that is gone.
+        let gone = before.iter().any(|kind| !there(kind));
+        // Under the name Steam knows, which may be about to change.
+        let pictures = self.pictures(game.app_id, &shortcut.name, &kinds);
+        let running = self.control.state().is_ok_and(|s| s.steam_running);
+        let taken = pictures.is_empty() || running && self.control.show(&pictures).is_ok();
+        Ok(Dressed::Done { shown: taken && !gone, offline: sets.iter().any(Set::is_offline) })
     }
 
     /// Writes a plan the user agreed to. Missing pictures never stop it.
@@ -123,7 +166,11 @@ impl Cove<'_> {
     pub fn add_self(&self, exe: &Path, progress: Progress) -> Result<Outcome> {
         let program = Program { name: OWN_NAME, exe, launch_options: "" };
         apply::check_ready(self.control)?;
-        let game = Titled { app_id: apply::program_id(self.steam, self.user, &program)?, title: OWN_NAME.into() };
+        let game = Titled {
+            app_id: apply::program_id(self.steam, self.user, &program)?,
+            title: OWN_NAME.into(),
+            look: Look::default(),
+        };
         let _ = self.album.place(self.steam, self.user, &[Set::ready(game, own_pictures())]);
         let (library, backups) = (self.library(), self.backups());
         let result = apply::add_program(self.steam, self.user, &library, &backups, &program, self.control, progress);
@@ -154,5 +201,13 @@ pub fn backups(data: &Path) -> PathBuf {
 
 fn titles(plan: &Plan) -> Vec<Titled> {
     let here = plan.library.games.iter().filter(|g| g.written.contains_key(&plan.user) && plan.in_steam(g.app_id));
-    here.map(|g| Titled { app_id: g.app_id, title: g.title_edit.clone().unwrap_or_else(|| g.title.clone()) }).collect()
+    here.map(|g| titled(g, plan)).collect()
+}
+
+fn titled(game: &Game, plan: &Plan) -> Titled {
+    Titled {
+        app_id: game.app_id,
+        title: game.title_edit.clone().unwrap_or_else(|| game.title.clone()),
+        look: plan.looks.get(&game.place).cloned().unwrap_or_default(),
+    }
 }
