@@ -1,9 +1,9 @@
 [package]
 name = "machinecove-cli"
-description = "MachineCove on the command line"
+description = "The machinecove program: its window and its commands"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.95"
 license.workspace = true
 publish.workspace = true
 
@@ -15,6 +15,7 @@ path = "src/main.rs"
 clap.workspace = true
 machinecove-core.workspace = true
 machinecove-engine.workspace = true
+machinecove-gui.workspace = true
 
 [dev-dependencies]
 machinecove-testkit.workspace = true

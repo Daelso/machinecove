@@ -1,0 +1,225 @@
+//! MachineCove's window: a grid of covers and a side panel, made for a controller and a couch.
+
+mod covers;
+mod grid;
+mod menu;
+mod pad;
+mod session;
+mod window;
+
+use clap::Args;
+use covers::Loader;
+use grid::Step;
+use machinecove_engine::art::Gallery;
+use machinecove_engine::{Error, Result, here};
+use pad::Action;
+use session::{Ask, Session};
+use slint::{ComponentHandle, Timer, TimerMode};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use window::Window;
+
+/// Generated from `app.slint`.
+#[allow(unsafe_code, clippy::all, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+mod ui {
+    slint::include_modules!();
+}
+use ui::App;
+
+/// How to open the window. Mostly for taking pictures of it and measuring it.
+#[derive(Args, Debug, Default)]
+pub struct Pose {
+    /// Stay in a window instead of filling the screen
+    #[arg(long)]
+    windowed: bool,
+    /// Take a picture of the window and close
+    #[arg(long, value_name = "FILE")]
+    shot: Option<PathBuf>,
+    /// Buttons to press first, for a picture
+    #[arg(long, value_delimiter = ',')]
+    steps: Vec<String>,
+    #[arg(long, value_parser = size)]
+    size: Option<(u32, u32)>,
+    /// Travel up and down for some seconds and report how smooth it was
+    #[arg(long, value_name = "SECONDS")]
+    measure: Option<u64>,
+}
+
+fn size(text: &str) -> std::result::Result<(u32, u32), String> {
+    let (w, h) = text.split_once('x').ok_or("use 1280x800")?;
+    Ok((w.parse().map_err(|_| "width?")?, h.parse().map_err(|_| "height?")?))
+}
+
+thread_local! {
+    static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the window's state once the current event is done with it.
+fn later(f: impl FnOnce(&mut Window) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with_window(f));
+}
+
+fn with_window(f: impl FnOnce(&mut Window)) {
+    WINDOW.with(|w| {
+        if let Ok(mut w) = w.try_borrow_mut()
+            && let Some(w) = w.as_mut()
+        {
+            f(w);
+        }
+    });
+}
+
+fn action(key: &str) -> Option<Action> {
+    Some(match key.to_lowercase().as_str() {
+        "up" => Action::Move(Step::Up),
+        "down" => Action::Move(Step::Down),
+        "left" => Action::Move(Step::Left),
+        "right" => Action::Move(Step::Right),
+        "page-up" => Action::Move(Step::PageUp),
+        "page-down" => Action::Move(Step::PageDown),
+        "choose" => Action::Choose,
+        "x" => Action::Add,
+        "o" | "y" => Action::Options,
+        "back" | "b" => Action::Back,
+        "menu" | "m" => Action::Menu,
+        _ => return None,
+    })
+}
+
+pub fn run(pose: Pose) -> Result<()> {
+    let started = Instant::now();
+    open(pose, started).map_err(|e| Error::new(format!("the window could not be opened: {e}")))
+}
+
+fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let app = App::new()?;
+    if let Some((w, h)) = pose.size {
+        app.window().set_size(slint::PhysicalSize::new(w, h));
+    } else if !pose.windowed {
+        app.window().set_fullscreen(true);
+    }
+    let session = Session::start(|news| later(move |w| w.hear(news)))?;
+    session.ask(Ask::Scan);
+    let gallery = Gallery::new(&here::cache_folder()?);
+    let loader = Loader::start(gallery, |request, picture| later(move |w| w.show_cover(&request, picture)));
+    WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(&app, session, loader)));
+    with_window(Window::layout);
+    connect(&app);
+
+    let weak = app.as_weak();
+    std::thread::spawn(move || {
+        pad::run(|action| {
+            weak.upgrade_in_event_loop(move |app| {
+                app.set_keyboard(false);
+                with_window(|w| w.act(action));
+            })
+            .is_ok()
+        });
+    });
+
+    // Glide only once everything is in its place.
+    let (weak, posing) = (app.as_weak(), pose.shot.is_some());
+    Timer::single_shot(Duration::from_millis(300), move || {
+        if let Some(app) = weak.upgrade() {
+            app.set_still(posing);
+        }
+    });
+
+    let frames = Rc::new(RefCell::new(Vec::<Instant>::new()));
+    let _timers = (picture(&app, &pose), travel(&pose));
+    if pose.measure.is_some() {
+        let count = frames.clone();
+        app.window().set_rendering_notifier(move |when, _| {
+            if matches!(when, slint::RenderingState::AfterRendering)
+                && let Ok(mut frames) = count.try_borrow_mut()
+            {
+                frames.push(Instant::now());
+            }
+        })?;
+    }
+    app.run()?;
+    report(started, &frames.borrow());
+    Ok(())
+}
+
+fn connect(app: &App) {
+    app.on_resized(|| later(Window::resized));
+    let weak = app.as_weak();
+    app.on_pressed(move |key| {
+        // Escape goes back, and opens the menu where there is nothing to go back to.
+        let open = weak.upgrade().is_some_and(|a| a.get_sheet_open());
+        let key = if key == "escape" { if open { "back" } else { "menu" } } else { key.as_str() };
+        let Some(action) = action(key) else { return false };
+        if let Some(app) = weak.upgrade() {
+            app.set_keyboard(true);
+        }
+        with_window(|w| w.act(action));
+        true
+    });
+    app.on_pointed(|tile| with_window(|w| w.point_at_tile(tile.max(0) as usize)));
+    app.on_wheel(|by| with_window(|w| w.wheel(by)));
+    app.on_add(|| with_window(|w| w.act(Action::Add)));
+    app.on_menu(|| with_window(|w| w.act(Action::Menu)));
+    app.on_back(|| with_window(|w| w.act(Action::Back)));
+    // Later, because these replace the very rows the click came from.
+    app.on_row_chosen(|row| later(move |w| w.choose(row.max(0) as usize)));
+    app.on_row_pointed(|row| later(move |w| w.point(row.max(0) as usize)));
+    app.on_typed(|text| {
+        let text = text.to_string();
+        later(move |w| w.typed(&text));
+    });
+}
+
+/// Presses the asked buttons, takes a picture and closes.
+fn picture(app: &App, pose: &Pose) -> Option<Timer> {
+    let path = pose.shot.clone()?;
+    for (i, step) in pose.steps.iter().filter_map(|s| action(s)).enumerate() {
+        let when = Duration::from_millis(1500 + 150 * i as u64);
+        Timer::single_shot(when, move || with_window(|w| w.act(step)));
+    }
+    let (timer, weak) = (Timer::default(), app.as_weak());
+    timer.start(TimerMode::SingleShot, Duration::from_millis(6000), move || {
+        if let Some(shot) = weak.upgrade().and_then(|app| app.window().take_snapshot().ok()) {
+            let (w, h) = (shot.width(), shot.height());
+            let _ = image::save_buffer(&path, shot.as_bytes(), w, h, image::ColorType::Rgba8);
+        }
+        let _ = slint::quit_event_loop();
+    });
+    Some(timer)
+}
+
+fn travel(pose: &Pose) -> Option<Timer> {
+    let (seconds, begin, timer) = (pose.measure?, Instant::now(), Timer::default());
+    let mut steps = 0u32;
+    timer.start(TimerMode::Repeated, Duration::from_millis(60), move || {
+        if begin.elapsed() > Duration::from_secs(seconds) {
+            let _ = slint::quit_event_loop();
+        }
+        steps += 1;
+        let step = if (steps / 80).is_multiple_of(2) { Step::Down } else { Step::Up };
+        with_window(|w| w.act(Action::Move(step)));
+    });
+    Some(timer)
+}
+
+fn report(started: Instant, frames: &[Instant]) {
+    let Some(first) = frames.first() else { return };
+    let mut gaps: Vec<f32> = frames
+        .iter()
+        .zip(frames.iter().skip(1))
+        .map(|(a, b)| (*b - *a).as_secs_f32() * 1000.0)
+        .filter(|ms| *ms < 1000.0)
+        .collect();
+    gaps.sort_by(f32::total_cmp);
+    let at = |share: f32| gaps.get((gaps.len() as f32 * share) as usize).copied().unwrap_or(0.0);
+    println!(
+        "first frame after {:.0} ms; {} frames; time between frames: middle {:.1} ms, slowest 1% {:.1} ms, worst {:.1} ms",
+        (*first - started).as_secs_f32() * 1000.0,
+        frames.len(),
+        at(0.5),
+        at(0.99),
+        gaps.last().copied().unwrap_or(0.0)
+    );
+}

@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 machinecove-core = { path = "crates/core" }
 machinecove-engine = { path = "crates/engine" }
+machinecove-gui = { path = "crates/gui" }
 machinecove-testkit = { path = "crates/testkit" }
 slint = "1.19"
 slint-build = "1.19"

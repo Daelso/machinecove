@@ -12,22 +12,27 @@ pub trait Download {
 pub struct Web {
     tries: u32,
     connect: Duration,
+    off: bool,
 }
 
 impl Web {
     /// For something the user is waiting for and wants to succeed.
     pub fn patient() -> Self {
-        Self { tries: 4, connect: Duration::from_secs(20) }
+        Self { tries: 4, connect: Duration::from_secs(20), off: false }
     }
 
-    /// For pictures, which can be fetched another time.
+    /// For pictures, which can be fetched another time, or never if `MACHINECOVE_OFFLINE` is set.
     pub fn brief() -> Self {
-        Self { tries: 2, connect: Duration::from_secs(8) }
+        let off = std::env::var_os("MACHINECOVE_OFFLINE").is_some();
+        Self { tries: 2, connect: Duration::from_secs(8), off }
     }
 }
 
 impl Download for Web {
     fn get(&self, url: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        if self.off {
+            return Err(Error::new("MACHINECOVE_OFFLINE is set"));
+        }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(url.starts_with("https:"))
             .timeout_connect(Some(self.connect))

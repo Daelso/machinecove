@@ -9,7 +9,8 @@ const COVER: f32 = 172.0;
 const TOP: f32 = 18.0;
 const SHORE: f32 = 34.0;
 const HEADING: f32 = 68.0;
-const EMPTY: f32 = 96.0;
+/// With nothing to add, the ship in the cove gets this space.
+const EMPTY: f32 = 168.0;
 const BOTTOM: f32 = 40.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +146,13 @@ mod tests {
     fn walk(grid: &Grid, from: usize, steps: &[Step]) -> usize {
         let mut column = grid.cell(from).1;
         steps.iter().fold(from, |at, s| grid.go(at, &mut column, *s))
+    }
+
+    #[test]
+    fn the_empty_cove_and_the_first_games_fit_together_on_every_screen() {
+        for (w, h) in [(1280.0, 800.0), (1422.0, 800.0), (1280.0, 960.0)] {
+            assert_eq!(Grid::new(w, h, 0, 9).reveal(0, 0.0), 0.0, "{w}x{h}");
+        }
     }
 
     #[test]

@@ -411,3 +411,24 @@ fn a_failed_apply_leaves_no_pictures_behind() {
     let grid = w.steam.shortcuts_path(RECENT_USER).with_file_name("grid");
     assert_eq!(fs::read_dir(&grid).map_or(0, |d| d.count()), 0);
 }
+
+#[test]
+fn machinecove_can_put_itself_in_steam_with_its_own_pictures() {
+    let w = World::new();
+    let (steam, data) = (Pretend::new(), w.library.parent().unwrap());
+    let album = Album::new(data, &w.dir.path().join("cache"));
+    let cove = Cove { steam: &w.steam, user: RECENT_USER, data, album: &album, web: &NoInternet, control: &steam };
+    let exe = w.dir.path().join("machinecove");
+    fs::write(&exe, "x").unwrap();
+    cove.add_self(&exe, &mut |_| {}).unwrap();
+    let grid = w.steam.shortcuts_path(RECENT_USER).with_file_name("grid");
+    let list = machinecove_core::shortcuts::Shortcuts::parse(&w.files().0).unwrap().list();
+    let id = list.last().unwrap().app_id;
+    for name in [format!("{id}p.png"), format!("{id}.png"), format!("{id}_hero.png"), format!("{id}_logo.png")] {
+        assert!(grid.join(&name).is_file(), "{name}");
+    }
+    assert!(cove.add_self(&exe, &mut |_| {}).is_err());
+    assert!(grid.join(format!("{id}p.png")).is_file(), "a second try must not take the pictures away");
+    cove.undo(&mut |_| {}).unwrap();
+    assert_eq!(fs::read_dir(&grid).unwrap().count(), 0);
+}

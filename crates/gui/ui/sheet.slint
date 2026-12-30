@@ -1,0 +1,196 @@
+import { Cove, Tick, Hint } from "look.slint";
+
+export struct Row {
+    label: string,
+    detail: string,
+    // One of several choices, and whether it is the one in use.
+    is-choice: bool,
+    chosen: bool,
+}
+
+// Shown while something takes time.
+component Wave inherits Rectangle {
+    in property <length> u;
+    clip: true;
+    property <float> shift: mod(animation-tick() / 1ms, 1600) / 1600;
+    Path {
+        x: (-80 + root.shift * 80) * u;
+        width: parent.width + 80 * u;
+        height: 20 * u;
+        viewbox-width: self.width / (1 * u);
+        viewbox-height: 20;
+        stroke: Cove.foam;
+        stroke-width: 4 * u;
+        commands: "M0 10 Q20 0 40 10 T80 10 T120 10 T160 10 T200 10 T240 10 T280 10 T320 10 T360 10 T400 10 T440 10 T480 10 T520 10 T560 10 T600 10 T640 10 T680 10";
+    }
+}
+
+// The panel on the right: every menu, question and message.
+export component Sheet inherits Rectangle {
+    in property <length> u;
+    in property <string> heading;
+    in property <string> message;
+    in property <[Row]> rows;
+    in property <int> at;
+    in property <bool> still;
+    in property <bool> keyboard;
+    in property <bool> typing;
+    in property <bool> busy;
+    callback chosen(int);
+    callback pointed(int);
+    callback typed(string);
+    callback left();
+
+    property <float> row-height: 72;
+    background: Cove.deep;
+
+    public function start-typing(text: string) {
+        input.text = text;
+        input.focus();
+        input.select-all();
+    }
+    public function typed-text() -> string { return input.text; }
+
+    // Nothing behind the panel may be clicked through it.
+    TouchArea { }
+
+    Rectangle {
+        x: 0px;
+        width: 3 * u;
+        background: Cove.foam;
+    }
+
+    VerticalLayout {
+        padding-left: 40 * u;
+        padding-right: 32 * u;
+        padding-top: 34 * u;
+        spacing: 12 * u;
+        Text {
+            text: root.heading;
+            color: Cove.text;
+            font-family: "Barlow Condensed";
+            font-weight: 700;
+            font-size: 44 * u;
+            line-height-factor: 0.95;
+            wrap: word-wrap;
+            max-height: 130 * u;
+            overflow: elide;
+        }
+        if root.message != "": Text {
+            text: root.message;
+            color: Cove.quiet;
+            font-size: 22 * u;
+            wrap: word-wrap;
+            max-height: 420 * u;
+            overflow: elide;
+        }
+        if root.busy: Wave {
+            u: root.u;
+            height: 40 * u;
+        }
+        Rectangle {
+            height: root.typing ? 62 * u : 0px;
+            visible: root.typing;
+            clip: true;
+            background: Cove.water;
+            border-width: 3 * u;
+            border-color: Cove.lamp;
+            input := TextInput {
+                x: 16 * u;
+                width: parent.width - 32 * u;
+                height: parent.height;
+                color: Cove.text;
+                selection-background-color: Cove.lamp;
+                selection-foreground-color: Cove.on-lamp;
+                font-size: 25 * u;
+                single-line: true;
+                vertical-alignment: center;
+                accepted => { root.typed(self.text); }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.left();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+        if root.typing: Text {
+            text: "Steam button + X opens the keyboard. Enter keeps the title.";
+            color: Cove.quiet;
+            font-size: 19 * u;
+            wrap: word-wrap;
+        }
+        list := Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            clip: true;
+            property <length> total: root.rows.length * root.row-height * u;
+            property <length> top: max(0px, min((root.at + 0.5) * root.row-height * u - self.height / 2, total - self.height));
+            TouchArea {
+                scroll-event(event) => {
+                    root.pointed(max(0, min(root.rows.length - 1, root.at + (event.delta-y < 0 ? 1 : -1))));
+                    accept
+                }
+            }
+            Rectangle {
+                y: -list.top;
+                height: list.total;
+                animate y { duration: root.still ? 0ms : Cove.glide; easing: ease-out; }
+                Rectangle {
+                    visible: root.rows.length > 0 && !root.typing;
+                    y: root.at * root.row-height * u;
+                    height: root.row-height * u;
+                    border-width: 4 * u;
+                    border-color: Cove.lamp;
+                    background: Cove.water;
+                    animate y { duration: root.still ? 0ms : Cove.glide; easing: ease-out; }
+                }
+                for r[i] in root.rows: Rectangle {
+                    y: i * root.row-height * u;
+                    height: root.row-height * u;
+                    HorizontalLayout {
+                        padding-left: 18 * u;
+                        padding-right: 18 * u;
+                        spacing: 14 * u;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            Text {
+                                text: r.label;
+                                color: Cove.text;
+                                font-weight: 600;
+                                font-size: 24 * u;
+                                overflow: elide;
+                            }
+                            if r.detail != "": Text {
+                                text: r.detail;
+                                color: Cove.quiet;
+                                font-size: 19 * u;
+                                overflow: elide;
+                            }
+                        }
+                        if r.is-choice && r.chosen: VerticalLayout {
+                            alignment: center;
+                            Tick {
+                                u: root.u;
+                                on: true;
+                            }
+                        }
+                    }
+                    TouchArea {
+                        clicked => { root.chosen(i); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 72 * u;
+            spacing: 26 * u;
+            alignment: start;
+            if !root.busy: Hint { u: root.u; pad: "A"; key: "Enter"; keyboard: root.keyboard; does: root.typing ? "Keep" : "Choose"; }
+            if !root.busy: Hint { u: root.u; pad: "B"; key: "Esc"; keyboard: root.keyboard; does: "Back"; }
+        }
+    }
+}

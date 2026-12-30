@@ -475,3 +475,14 @@ fn a_game_in_steam_can_be_taken_out_and_put_back_with_the_same_id() {
     let map = compat::tools(&fs::read(w.fake.config()).unwrap()).unwrap();
     assert_eq!(map[&id.to_string()], "proton_experimental");
 }
+
+#[test]
+fn a_game_in_steam_stays_there_while_its_files_change() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    write(w.games.join(FFR).join("patch.pak.filepart"), "x").unwrap();
+    let plan = w.plan();
+    assert_eq!((status(&plan, FFR), plan.changes.len()), (Status::InSteam(id), 0));
+    assert!(plan.games[0].included);
+}

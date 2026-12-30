@@ -1,0 +1,69 @@
+// The colours, and the pieces used all over the window.
+
+export global Cove {
+    out property <color> air: #1c4650;
+    out property <color> water: #0f2c35;
+    out property <color> deep: #0a2129;
+    out property <color> foam: #8fc1c2;
+    out property <color> text: #eef6f4;
+    out property <color> quiet: #b3cccc;
+    out property <color> lamp: #ffcb47;
+    out property <color> on-lamp: #1a2a2e;
+    out property <duration> glide: 130ms;
+}
+
+export component Tick inherits Rectangle {
+    in property <length> u;
+    in property <bool> on;
+    width: 28 * u;
+    height: 28 * u;
+    border-radius: self.width / 2;
+    background: on ? Cove.lamp : Cove.deep;
+    border-width: on ? 0px : 3 * u;
+    border-color: Cove.text;
+    if on: Path {
+        width: 15 * u;
+        height: 11.5 * u;
+        viewbox-width: 18;
+        viewbox-height: 14;
+        stroke: Cove.on-lamp;
+        stroke-width: 3.5 * u;
+        MoveTo { x: 1.5; y: 7; }
+        LineTo { x: 6.5; y: 12; }
+        LineTo { x: 16.5; y: 2; }
+    }
+}
+
+// A controller button, or a key when the keyboard was used last.
+export component Hint inherits HorizontalLayout {
+    in property <length> u;
+    in property <string> pad;
+    in property <string> key;
+    in property <string> does;
+    in property <bool> keyboard;
+    in property <color> ink: Cove.text;
+    in property <color> face: Cove.air;
+    spacing: 10 * u;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 34 * u;
+            width: max(self.height, letter.preferred-width + 18 * u);
+            border-radius: keyboard ? 6 * u : self.height / 2;
+            background: face;
+            letter := Text {
+                text: keyboard ? key : pad;
+                color: ink;
+                font-weight: 600;
+                font-size: 19 * u;
+            }
+        }
+    }
+    Text {
+        text: does;
+        color: ink;
+        font-weight: 500;
+        font-size: 21 * u;
+        vertical-alignment: center;
+    }
+}

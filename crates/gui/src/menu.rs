@@ -1,0 +1,555 @@
+//! The pages of the side panel: what each one lists, and what choosing a row does. No drawing here.
+
+use crate::session::{Entry, State, View, name, tool_name};
+use machinecove_engine::errand::Errand;
+use machinecove_engine::plan::Choice;
+use machinecove_engine::settings::Settings;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    Main,
+    /// One game, by its key.
+    Game(String),
+    Rename(String),
+    Program(String),
+    /// Proton for one game, or for all.
+    Proton(Option<String>),
+    Folders,
+    /// Choosing a folder. `None` lists the places to start from.
+    Browse(Option<PathBuf>),
+    Accounts,
+    Confirm,
+    Undo,
+    AddSelf,
+    Note {
+        title: String,
+        text: String,
+    },
+}
+
+/// What a row does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    Open(Page),
+    /// To the page before.
+    Back,
+    /// Keep new choices, then go back this many pages.
+    Save(Box<Settings>, usize),
+    Do(Errand),
+    Scan,
+    Update,
+    Install(u32),
+    /// Type a new title for this game.
+    Type(String),
+    Quit,
+    /// Only there to be read.
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub label: String,
+    pub detail: String,
+    /// For rows that are one of several choices.
+    pub chosen: Option<bool>,
+    pub act: Act,
+}
+
+impl Row {
+    fn new(label: impl Into<String>, detail: impl Into<String>, act: Act) -> Self {
+        Self { label: label.into(), detail: detail.into(), chosen: None, act }
+    }
+
+    fn choice(label: impl Into<String>, detail: impl Into<String>, chosen: bool, act: Act) -> Self {
+        Self { chosen: Some(chosen), ..Self::new(label, detail, act) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sheet {
+    pub title: String,
+    pub text: String,
+    pub rows: Vec<Row>,
+}
+
+/// What `page` looks like right now. `None` if the thing it is about is gone.
+pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
+    let settings = &view.settings;
+    let find = |key: &str| view.entries.iter().find(|e| e.key == key);
+    Some(match page {
+        Page::Main => main_menu(view),
+        Page::Game(key) => game(find(key)?, view),
+        Page::Rename(key) => rename(find(key)?, settings),
+        Page::Program(key) => program(find(key)?, settings),
+        Page::Proton(key) => proton(key.as_deref().map(find), view)?,
+        Page::Folders => folders(view),
+        Page::Browse(at) => browse(at.as_deref(), settings),
+        Page::Accounts => Sheet {
+            title: "Steam account".into(),
+            text: "Games are added for this account.".into(),
+            rows: view
+                .users
+                .iter()
+                .map(|(id, name)| {
+                    let act = save(settings, 1, |s| s.user = Some(*id));
+                    Row::choice(name, id.to_string(), *id == view.user, act)
+                })
+                .collect(),
+        },
+        Page::Confirm => confirm(view),
+        Page::Undo => Sheet {
+            title: "Take back the last change?".into(),
+            text: format!("This undoes: {}. {}", listed(&view.undo), what_happens(view)),
+            rows: vec![Row::new("Take it back", "", Act::Do(Errand::Undo)), Row::new("Keep it", "", Act::Back)],
+        },
+        Page::AddSelf => Sheet {
+            title: "Put MachineCove in Steam?".into(),
+            text: format!("It appears with your non-Steam games. {}", what_happens(view)),
+            rows: vec![Row::new("Go ahead", "", Act::Do(Errand::AddSelf)), Row::new("Not now", "", Act::Back)],
+        },
+        Page::Note { title, text } => {
+            Sheet { title: title.clone(), text: text.clone(), rows: vec![Row::new("OK", "", Act::Back)] }
+        }
+    })
+}
+
+fn save(settings: &Settings, back: usize, change: impl FnOnce(&mut Settings)) -> Act {
+    let mut settings = settings.clone();
+    change(&mut settings);
+    Act::Save(Box::new(settings), back)
+}
+
+/// The choices for one game, changed.
+pub fn choose(settings: &Settings, place: &Path, change: impl FnOnce(&mut Choice)) -> Settings {
+    let mut settings = settings.clone();
+    change(settings.choices.entry(place.to_path_buf()).or_default());
+    settings
+}
+
+fn main_menu(view: &View) -> Sheet {
+    let folders = match view.settings.folders.as_slice() {
+        [] => "None yet".to_string(),
+        [one] => name(one),
+        many => format!("{} folders", many.len()),
+    };
+    let mut rows = vec![
+        Row::new("Game folders", folders, Act::Open(Page::Folders)),
+        Row::new("Look for new games", "", Act::Scan),
+        Row::new("Proton for new games", tool_name(&view.tools, &view.settings.options().tool), {
+            Act::Open(Page::Proton(None))
+        }),
+    ];
+    if view.users.len() > 1 {
+        let user = view.users.iter().find(|(id, _)| *id == view.user).map(|(_, n)| n.clone()).unwrap_or_default();
+        rows.push(Row::new("Steam account", user, Act::Open(Page::Accounts)));
+    }
+    if !view.missing.is_empty() || view.settings.remove_missing {
+        let on = view.settings.remove_missing;
+        let detail = if view.missing.is_empty() { "On".into() } else { format!("Missing: {}", listed(&view.missing)) };
+        rows.push(Row::choice(
+            "Take out games whose folder is gone",
+            detail,
+            on,
+            save(&view.settings, 0, |s| s.remove_missing = !on),
+        ));
+    }
+    if !view.undo.is_empty() {
+        rows.push(Row::new("Take back the last change", listed(&view.undo), Act::Open(Page::Undo)));
+    }
+    if !view.own_entry {
+        rows.push(Row::new("Put MachineCove in Steam", "Opens it from Gaming Mode", Act::Open(Page::AddSelf)));
+    }
+    rows.push(Row::new(
+        "Update MachineCove",
+        format!("This is version {}", machinecove_engine::here::VERSION),
+        Act::Update,
+    ));
+    rows.push(Row::new("Close MachineCove", "", Act::Quit));
+    Sheet { title: "Menu".into(), text: String::new(), rows }
+}
+
+fn game(entry: &Entry, view: &View) -> Sheet {
+    let mut sheet = Sheet { title: entry.title.clone(), text: entry.about.clone(), rows: vec![] };
+    let Some(game) = &entry.game else {
+        sheet.text = "You added this one to Steam yourself, so MachineCove leaves it alone.".into();
+        sheet.rows.push(Row::new("Back", "", Act::Back));
+        return sheet;
+    };
+    let key = || entry.key.clone();
+    let include = |yes| Act::Save(Box::new(choose(&view.settings, &game.place, |c| c.include = Some(yes))), 1);
+    if entry.state == State::NotReady {
+        sheet.rows.push(Row::new("Look again", "", Act::Scan));
+        return sheet;
+    }
+    if entry.state == State::Theirs && !entry.ticked {
+        sheet.text = "You added this one to Steam yourself. MachineCove can look after it from now on.".into();
+        sheet.rows.push(Row::new("Let MachineCove manage it", "It keeps its saves", include(true)));
+        return sheet;
+    }
+    sheet.rows.push(Row::new("Title", &entry.title, Act::Open(Page::Rename(key()))));
+    let exe = game.exe.as_deref().map(name).unwrap_or_default();
+    sheet.rows.push(Row::new("Program", exe, Act::Open(Page::Program(key()))));
+    sheet.rows.push(Row::new("Proton", tool_name(&view.tools, &game.tool), Act::Open(Page::Proton(Some(key())))));
+    sheet.rows.push(match (entry.state, entry.ticked) {
+        (State::Managed, true) => Row::new("Take out of Steam", "The game and its saves stay", include(false)),
+        (State::Managed, false) => Row::new("Keep in Steam", "", include(true)),
+        (_, true) => Row::new("Leave out", "", include(false)),
+        (_, false) => Row::new("Include", "", include(true)),
+    });
+    sheet
+}
+
+fn rename(entry: &Entry, settings: &Settings) -> Sheet {
+    let mut rows = vec![Row::new("Type a title", "", Act::Type(entry.key.clone()))];
+    if let Some(game) = &entry.game {
+        let folder = name(&game.place);
+        let file = game.exe.as_ref().and_then(|e| e.file_stem()).map(|s| s.to_string_lossy().into_owned());
+        for title in [Some(folder), file].into_iter().flatten().filter(|t| *t != entry.title) {
+            let act = Act::Save(Box::new(choose(settings, &game.place, |c| c.title = Some(title.clone()))), 1);
+            rows.push(Row::new(title, "", act));
+        }
+    }
+    Sheet { title: "Title".into(), text: format!("Now: {}", entry.title), rows }
+}
+
+/// The user typed a title.
+pub fn renamed(entry: &Entry, settings: &Settings, typed: &str) -> Option<Settings> {
+    let title: String = typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+    let game = entry.game.as_ref().filter(|_| !title.is_empty() && title != entry.title)?;
+    Some(choose(settings, &game.place, |c| c.title = Some(title)))
+}
+
+fn program(entry: &Entry, settings: &Settings) -> Sheet {
+    let mut rows = Vec::new();
+    if let Some(game) = &entry.game {
+        for exe in &game.programs {
+            let inside = exe.strip_prefix(&game.place).unwrap_or(exe).parent().unwrap_or(Path::new(""));
+            let act = Act::Save(Box::new(choose(settings, &game.place, |c| c.exe = Some(exe.clone()))), 1);
+            rows.push(Row::choice(name(exe), inside.display().to_string(), game.exe.as_ref() == Some(exe), act));
+        }
+        // The current one first, then the ones nearest to the top of the folder.
+        rows.sort_by_key(|r| (r.chosen != Some(true), r.detail.matches('/').count(), r.detail.clone()));
+    }
+    Sheet { title: "Program".into(), text: format!("What starts {}?", entry.title), rows }
+}
+
+#[allow(clippy::option_option)]
+fn proton(entry: Option<Option<&Entry>>, view: &View) -> Option<Sheet> {
+    let (text, current, game) = match entry {
+        None => ("For every game without a choice of its own.".into(), view.settings.options().tool, None),
+        Some(entry) => {
+            let game = entry?.game.as_ref()?;
+            (format!("For {}", entry?.title), game.tool.clone(), Some(game))
+        }
+    };
+    let rows = view.tools.iter().map(|t| {
+        let detail = if t.installed { "" } else { "Not installed" };
+        let act = match (game, t.installed, t.app_id) {
+            (_, false, Some(id)) => Act::Install(id),
+            (Some(game), ..) => {
+                Act::Save(Box::new(choose(&view.settings, &game.place, |c| c.tool = Some(t.name.clone()))), 1)
+            }
+            (None, ..) => save(&view.settings, 1, |s| s.tool = Some(t.name.clone())),
+        };
+        let row = Row::choice(&t.display_name, detail, t.name == current, act);
+        (t.name != current, !t.installed, row)
+    });
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort_by_key(|(other, missing, _)| (*other, *missing));
+    Some(Sheet { title: "Proton".into(), text, rows: rows.into_iter().map(|(.., row)| row).collect() })
+}
+
+fn folders(view: &View) -> Sheet {
+    let settings = &view.settings;
+    let mut rows: Vec<Row> = settings
+        .folders
+        .iter()
+        .map(|f| {
+            let act = save(settings, 0, |s| s.folders.retain(|x| x != f));
+            Row::new(format!("Stop using {}", name(f)), f.display().to_string(), act)
+        })
+        .collect();
+    rows.push(Row::new("Add a folder", "", Act::Open(Page::Browse(None))));
+    let text = if view.unread.is_empty() {
+        "Each folder in here is one game.".into()
+    } else {
+        format!("Could not be read: {}", view.unread.join("; "))
+    };
+    Sheet { title: "Game folders".into(), text, rows }
+}
+
+fn browse(at: Option<&Path>, settings: &Settings) -> Sheet {
+    let open = |p: PathBuf| Act::Open(Page::Browse(Some(p)));
+    let Some(at) = at else {
+        let rows = starting_places().into_iter().map(|p| {
+            let is_home = machinecove_engine::here::home().is_ok_and(|h| h == p);
+            Row::new(if is_home { "Home folder".into() } else { name(&p) }, p.display().to_string(), open(p))
+        });
+        return Sheet {
+            title: "Where are your games?".into(),
+            text: "Choose the folder that holds them, with one folder for each game.".into(),
+            rows: rows.collect(),
+        };
+    };
+    let inside = subfolders(at);
+    let mut rows = Vec::new();
+    if settings.folders.iter().any(|f| f == at) {
+        rows.push(Row::new("You already use this folder", "", Act::Nothing));
+    } else {
+        let detail = match inside.len() {
+            0 => "It has no folders inside".to_string(),
+            1 => "1 folder inside".into(),
+            n => format!("{n} folders inside"),
+        };
+        rows.push(Row::new("Use this folder", detail, save(settings, usize::MAX, |s| s.folders.push(at.into()))));
+    }
+    rows.extend(inside.into_iter().map(|p| Row::new(name(&p), "", open(p))));
+    Sheet { title: name(at), text: at.display().to_string(), rows }
+}
+
+/// Downloads, the home folder, and any SD card or drive.
+fn starting_places() -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    if let Ok(home) = machinecove_engine::here::home() {
+        places.extend([home.join("Downloads"), home.join("Games"), home].into_iter().filter(|p| p.is_dir()));
+    }
+    for drive in subfolders(Path::new("/run/media")) {
+        // Either the drive itself, or a user's folder that holds drives.
+        let inner = subfolders(&drive);
+        let is_users = std::env::var("USER").is_ok_and(|u| name(&drive) == u);
+        places.extend(if is_users { inner } else { vec![drive] });
+    }
+    places
+}
+
+fn subfolders(at: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(at)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && !name(p).starts_with('.'))
+        .collect();
+    all.sort_by_key(|p| name(p).to_lowercase());
+    all
+}
+
+fn confirm(view: &View) -> Sheet {
+    let mut text = view.changes.iter().take(9).cloned().collect::<Vec<_>>().join("\n");
+    if view.changes.len() > 9 {
+        text += &format!("\nand {} more", view.changes.len() - 9);
+    }
+    if !view.problems.is_empty() {
+        let mut rows: Vec<Row> = view
+            .installs
+            .iter()
+            .filter_map(|t| {
+                Some(Row::new(format!("Install {}", t.display_name), "Steam opens it", Act::Install(t.app_id?)))
+            })
+            .collect();
+        rows.push(Row::new("Look again", "", Act::Scan));
+        return Sheet { title: "First, one thing".into(), text: view.problems.join("\n"), rows };
+    }
+    let go = Act::Do(Errand::Apply(view.fingerprint.clone()));
+    if view.changes.is_empty() {
+        let (title, rows) = if view.covers == 0 {
+            ("Steam is up to date", vec![Row::new("OK", "", Act::Back)])
+        } else {
+            ("Add missing covers?", vec![Row::new("Add covers", "", go), Row::new("Not now", "", Act::Back)])
+        };
+        let text = match view.covers {
+            0 => String::new(),
+            1 => "1 game has no cover in Steam. Steam keeps running.".into(),
+            n => format!("{n} games have no cover in Steam. Steam keeps running."),
+        };
+        return Sheet { title: title.into(), text, rows };
+    }
+    Sheet {
+        title: "Make these changes?".into(),
+        text: format!("{text}\n\n{}", what_happens(view)),
+        rows: vec![Row::new("Go ahead", "", go), Row::new("Not now", "", Act::Back)],
+    }
+}
+
+fn what_happens(view: &View) -> &'static str {
+    if view.gaming {
+        "The screen goes to Desktop Mode for about a minute and comes back by itself. A backup is made first."
+    } else {
+        "Steam closes for a moment and starts again. A backup is made first."
+    }
+}
+
+/// The first few of a list, on one line.
+fn listed(all: &[String]) -> String {
+    let start = all.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    if all.len() > 3 { format!("{start} and {} more", all.len() - 3) } else { start }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::covers::Source;
+    use crate::session::Game;
+    use machinecove_engine::steam::Tool;
+
+    fn entry(state: State, ticked: bool) -> Entry {
+        let game = Game {
+            place: "/games/Ox".into(),
+            exe: Some("/games/Ox/bin/ox64.exe".into()),
+            programs: vec!["/games/Ox/bin/ox64.exe".into(), "/games/Ox/config.exe".into()],
+            tool: "proton_experimental".into(),
+        };
+        let (key, title) = ("/games/Ox".to_string(), "Ox".to_string());
+        Entry { key, title, about: String::new(), source: Source::None, state, ticked, game: Some(game) }
+    }
+
+    fn view(entry: Entry) -> View {
+        let tool = |name: &str, shown: &str, id, installed| Tool {
+            name: name.into(),
+            display_name: shown.into(),
+            aliases: vec![],
+            app_id: id,
+            installed,
+        };
+        View {
+            entries: vec![entry],
+            tools: vec![
+                tool("GE-Proton10-1", "GE-Proton10-1", None, true),
+                tool("proton_9", "Proton 9", Some(9), false),
+                tool("proton_experimental", "Proton Experimental", Some(1), true),
+            ],
+            ..View::default()
+        }
+    }
+
+    fn labels(sheet: &Sheet) -> Vec<&str> {
+        sheet.rows.iter().map(|r| r.label.as_str()).collect()
+    }
+
+    fn saved(row: &Row) -> (&Settings, usize) {
+        let Act::Save(settings, back) = &row.act else { panic!("{row:?}") };
+        (settings, *back)
+    }
+
+    #[test]
+    fn every_page_has_a_row_to_choose() {
+        let key = "/games/Ox".to_string();
+        for state in [State::Waiting, State::Declined, State::NotReady, State::Managed, State::Theirs] {
+            for ticked in [true, false] {
+                let v = view(entry(state, ticked));
+                for page in [
+                    Page::Main,
+                    Page::Game(key.clone()),
+                    Page::Rename(key.clone()),
+                    Page::Program(key.clone()),
+                    Page::Proton(Some(key.clone())),
+                    Page::Proton(None),
+                    Page::Folders,
+                    Page::Confirm,
+                    Page::Undo,
+                    Page::AddSelf,
+                    Page::Note { title: "a".into(), text: "b".into() },
+                ] {
+                    assert!(!sheet(&page, &v).unwrap().rows.is_empty(), "{page:?}");
+                }
+            }
+        }
+        assert_eq!(sheet(&Page::Game("gone".into()), &view(entry(State::Waiting, true))), None);
+        assert_eq!(sheet(&Page::Proton(Some("gone".into())), &view(entry(State::Waiting, true))), None);
+    }
+
+    #[test]
+    fn a_managed_game_can_be_taken_out_and_kept_after_all() {
+        let page = Page::Game("/games/Ox".into());
+        let out = sheet(&page, &view(entry(State::Managed, true))).unwrap();
+        assert_eq!(labels(&out), ["Title", "Program", "Proton", "Take out of Steam"]);
+        assert_eq!(saved(&out.rows[3]).0.choices[Path::new("/games/Ox")].include, Some(false));
+        let keep = sheet(&page, &view(entry(State::Managed, false))).unwrap();
+        assert_eq!(saved(&keep.rows[3]).0.choices[Path::new("/games/Ox")].include, Some(true));
+    }
+
+    #[test]
+    fn other_shortcuts_are_left_alone() {
+        let theirs = Entry { game: None, ..entry(State::Theirs, true) };
+        let s = sheet(&Page::Game("/games/Ox".into()), &view(theirs)).unwrap();
+        assert_eq!(labels(&s), ["Back"]);
+    }
+
+    #[test]
+    fn choices_do_not_disturb_each_other() {
+        let mut v = view(entry(State::Waiting, true));
+        v.settings = choose(&v.settings, Path::new("/games/Ox"), |c| c.title = Some("Ox!".into()));
+        let s = sheet(&Page::Program("/games/Ox".into()), &v).unwrap();
+        assert_eq!(labels(&s), ["ox64.exe", "config.exe"]);
+        assert_eq!(s.rows[0].chosen, Some(true));
+        let (settings, back) = saved(&s.rows[1]);
+        let choice = &settings.choices[Path::new("/games/Ox")];
+        assert_eq!((choice.title.as_deref(), back), (Some("Ox!"), 1));
+        assert_eq!(choice.exe.as_deref(), Some(Path::new("/games/Ox/config.exe")));
+    }
+
+    #[test]
+    fn steam_is_never_closed_without_asking() {
+        let mut v = view(entry(State::Waiting, true));
+        v.undo = vec!["added Ox".into()];
+        for page in [Page::Main, Page::Game("/games/Ox".into()), Page::Folders] {
+            let s = sheet(&page, &v).unwrap();
+            assert!(!s.rows.iter().any(|r| matches!(r.act, Act::Do(_))), "{page:?}");
+        }
+        for page in [Page::Undo, Page::AddSelf] {
+            assert!(sheet(&page, &v).unwrap().text.contains("Steam closes for a moment"));
+        }
+    }
+
+    #[test]
+    fn a_missing_proton_is_offered_for_installing() {
+        let s = sheet(&Page::Proton(None), &view(entry(State::Waiting, true))).unwrap();
+        assert_eq!(labels(&s), ["Proton Experimental", "GE-Proton10-1", "Proton 9"]);
+        assert_eq!(s.rows[2].act, Act::Install(9));
+        assert_eq!(saved(&s.rows[1]).0.tool.as_deref(), Some("GE-Proton10-1"));
+
+        let mut v = view(entry(State::Waiting, true));
+        (v.changes, v.problems) = (vec!["Add Ox".into()], vec!["Proton 9 is not installed.".into()]);
+        v.installs = vec![v.tools[1].clone()];
+        let s = sheet(&Page::Confirm, &v).unwrap();
+        assert_eq!(labels(&s), ["Install Proton 9", "Look again"], "there must be no way to go ahead");
+    }
+
+    #[test]
+    fn asking_says_what_will_happen() {
+        let mut v = view(entry(State::Waiting, true));
+        v.changes = (0..12).map(|i| format!("Add Game {i}")).collect();
+        (v.gaming, v.fingerprint) = (true, "abc".into());
+        let s = sheet(&Page::Confirm, &v).unwrap();
+        assert!(s.text.contains("Add Game 8") && s.text.contains("and 3 more") && s.text.contains("Desktop Mode"));
+        assert_eq!(s.rows[0].act, Act::Do(Errand::Apply("abc".into())));
+        v.gaming = false;
+        assert!(sheet(&Page::Confirm, &v).unwrap().text.contains("Steam closes for a moment"));
+    }
+
+    #[test]
+    fn a_typed_title_is_tidied_and_an_empty_one_ignored() {
+        let (e, settings) = (entry(State::Waiting, true), Settings::default());
+        let title =
+            |typed: &str| renamed(&e, &settings, typed).and_then(|s| s.choices[&e.game.as_ref()?.place].title.clone());
+        assert_eq!(title("  Big \n Ox "), Some("Big Ox".into()));
+        assert_eq!((title("  "), title("Ox")), (None, None));
+    }
+
+    #[test]
+    fn a_folder_is_found_by_walking_there() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Zoo", "alpha", ".hidden"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let s = browse(Some(dir.path()), &Settings::default());
+        assert_eq!(labels(&s), ["Use this folder", "alpha", "Zoo"]);
+        let (settings, back) = saved(&s.rows[0]);
+        assert_eq!((settings.folders.as_slice(), back), ([dir.path().to_path_buf()].as_slice(), usize::MAX));
+        assert_eq!(labels(&browse(Some(dir.path()), settings))[0], "You already use this folder");
+        let list = sheet(&Page::Folders, &View { settings: settings.clone(), ..View::default() }).unwrap();
+        assert!(saved(&list.rows[0]).0.folders.is_empty());
+    }
+}

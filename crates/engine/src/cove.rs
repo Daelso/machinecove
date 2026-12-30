@@ -2,6 +2,8 @@
 
 use crate::album::{Album, Set, Titled};
 use crate::apply::{self, Job, Outcome, Program, Progress};
+use crate::art::{Kind, Picture};
+use crate::backup;
 use crate::control::SteamControl;
 use crate::plan::{Options, Plan};
 use crate::scan::ScanResult;
@@ -84,21 +86,43 @@ impl Cove<'_> {
     }
 
     pub fn undo(&self, progress: Progress) -> Result<Outcome> {
+        // The last change may have been for another account.
+        let user = apply::last_apply(self.steam, &self.backups())?.details.user;
         let result = apply::undo(self.steam, &self.library(), &self.backups(), self.control, progress);
-        let _ = self.album.tidy(self.steam, self.user);
+        let _ = self.album.tidy(self.steam, user);
         result
     }
 
     pub fn restore(&self, backup: &str, progress: Progress) -> Result<Outcome> {
+        let user = backup::find(&self.backups(), backup)?.details.user;
         let result = apply::whole_files(self.steam, &self.library(), &self.backups(), backup, self.control, progress);
-        let _ = self.album.tidy(self.steam, self.user);
+        let _ = self.album.tidy(self.steam, user);
         result
     }
 
-    pub fn add_program(&self, program: &Program, progress: Progress) -> Result<Outcome> {
+    /// Puts MachineCove itself in Steam, with its own pictures.
+    pub fn add_self(&self, exe: &Path, progress: Progress) -> Result<Outcome> {
+        let program = Program { name: OWN_NAME, exe, launch_options: "" };
+        apply::check_ready(self.control)?;
+        let game = Titled { app_id: apply::program_id(self.steam, self.user, &program)?, title: OWN_NAME.into() };
+        let _ = self.album.place(self.steam, self.user, &[Set::ready(game, own_pictures())]);
         let (library, backups) = (self.library(), self.backups());
-        apply::add_program(self.steam, self.user, &library, &backups, program, self.control, progress)
+        let result = apply::add_program(self.steam, self.user, &library, &backups, &program, self.control, progress);
+        let _ = self.album.tidy(self.steam, self.user);
+        result
     }
+}
+
+const OWN_NAME: &str = "MachineCove";
+
+fn own_pictures() -> Vec<Picture> {
+    let all: [(Kind, &[u8]); 4] = [
+        (Kind::Cover, include_bytes!("../art/cover.png")),
+        (Kind::Wide, include_bytes!("../art/wide.png")),
+        (Kind::Hero, include_bytes!("../art/hero.png")),
+        (Kind::Logo, include_bytes!("../art/logo.png")),
+    ];
+    all.into_iter().map(|(kind, bytes)| Picture { kind, bytes: bytes.to_vec() }).collect()
 }
 
 pub fn library(data: &Path) -> PathBuf {

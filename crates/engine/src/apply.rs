@@ -90,6 +90,14 @@ pub struct Program<'a> {
     pub launch_options: &'a str,
 }
 
+/// The ID that [`add_program`] gives a program.
+pub fn program_id(steam: &Steam, user: u32, program: &Program) -> Result<u32> {
+    let list = steam.shortcuts_path(user);
+    let shortcuts = Shortcuts::parse(&files::read(&list)?.unwrap_or_default()).map_err(|e| Error::at(&list, e))?;
+    let taken = |id| steam.has_prefix(id) || shortcuts.find(id).is_some();
+    Ok(appid::allocate(&format!("\"{}\"", program.exe.display()), program.name, taken))
+}
+
 /// Adds a Linux program to Steam. [`undo`] takes it out again.
 pub fn add_program(
     steam: &Steam,
@@ -109,6 +117,7 @@ pub fn add_program(
     check_path(path)?;
     let exe = format!("\"{path}\"");
     let list = steam.shortcuts_path(user);
+    let app_id = program_id(steam, user, program)?;
     let with_program = || {
         let mut shortcuts =
             Shortcuts::parse(&files::read(&list)?.unwrap_or_default()).map_err(|e| Error::at(&list, e))?;
@@ -117,9 +126,7 @@ pub fn add_program(
             return Err(Error::at(program.exe, "already in Steam"));
         }
         shortcuts.add(&NewShortcut {
-            app_id: appid::allocate(&exe, program.name, |id| {
-                steam.has_prefix(id) || all.iter().any(|s| s.app_id == id)
-            }),
+            app_id,
             name: program.name.into(),
             exe: exe.clone(),
             start_dir: format!("\"{}\"", folder.display()),

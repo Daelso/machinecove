@@ -52,6 +52,17 @@ impl LinuxSteam {
         }
     }
 
+    pub(crate) fn is_gaming(&self) -> Result<bool> {
+        Ok(processes()?.iter().any(is_gaming_session))
+    }
+
+    /// Whether a desktop is up and Steam on it has drawn its window, so that it will listen.
+    pub(crate) fn is_desktop_ready(&self) -> Result<bool> {
+        let all = processes()?;
+        let has = |name: &str| all.iter().any(|p| p.name == name);
+        Ok(has("plasmashell") && has("steamwebhelper"))
+    }
+
     fn command(&self) -> Result<Vec<PathBuf>> {
         if self.flatpak {
             return Ok(vec![on_path("flatpak")?, "run".into(), "com.valvesoftware.Steam".into()]);
@@ -146,7 +157,7 @@ fn is_game(p: &Process) -> bool {
     p.name == "reaper" && p.arguments.iter().any(|a| a == "SteamLaunch")
 }
 
-fn on_path(name: &str) -> Result<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Result<PathBuf> {
     std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)

@@ -32,7 +32,9 @@ impl Demo {
             .current_dir(self.dir.path())
             .env("HOME", self.dir.path().join("home"))
             .env("PATH", self.dir.path().join("bin"))
+            .env("MACHINECOVE_OFFLINE", "1")
             .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CACHE_HOME")
             .stdin(std::process::Stdio::null());
         command
     }
@@ -181,6 +183,8 @@ fn apply_undo_and_restore_work_around_a_running_steam() {
     let applied = fs::read(&shortcuts).unwrap();
     assert_ne!(applied, original);
     assert_eq!(steam.log(), "start\n-shutdown\nstart\n");
+    let grid = shortcuts.with_file_name("grid");
+    assert_eq!(fs::read_dir(&grid).unwrap().count(), 2, "a painted cover, upright and wide");
 
     let again = demo.ok(&["apply", "Games", "--settle", "0", "--yes"]);
     assert!(again.contains("up to date"), "{again}");
@@ -190,6 +194,7 @@ fn apply_undo_and_restore_work_around_a_running_steam() {
     let out = demo.ok(&["undo", "--yes"]);
     assert!(out.contains("added FINAL FANTASY RESONANCE"), "{out}");
     assert_eq!(fs::read(&shortcuts).unwrap(), original);
+    assert_eq!(fs::read_dir(&grid).unwrap().count(), 0);
     assert!(demo.fails(&["undo", "--yes"]).contains("nothing to undo"));
 
     let list = demo.ok(&["restore"]);

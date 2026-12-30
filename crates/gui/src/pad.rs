@@ -9,8 +9,9 @@ pub enum Action {
     Move(Step),
     Choose,
     Add,
-    Undo,
-    Close,
+    Options,
+    Back,
+    Menu,
 }
 
 const FIRST: Duration = Duration::from_millis(340);
@@ -90,8 +91,9 @@ pub fn run(send: impl Fn(Action) -> bool) {
             Some(EventType::ButtonPressed(b, _)) => match b {
                 Button::South => Some(Action::Choose),
                 Button::West => Some(Action::Add),
-                Button::East => Some(Action::Undo),
-                Button::Start => Some(Action::Close),
+                Button::North => Some(Action::Options),
+                Button::East => Some(Action::Back),
+                Button::Start => Some(Action::Menu),
                 _ => direction(b).and_then(|s| pad.set(Some(s), now)).map(Action::Move),
             },
             Some(EventType::ButtonReleased(b, _)) => {

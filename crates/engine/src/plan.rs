@@ -388,10 +388,12 @@ impl Planner<'_> {
             self.list(found, &title, Status::LeftOut, false);
             return Ok(());
         }
+        let game_id = game.app_id;
         if let Verdict::StillCopying(_) = found.detection.verdict {
             self.explain_skip(&title, &found.detection.verdict);
+            let in_steam = self.shortcuts.find(game_id).is_some();
             let why = not_ready(&found.detection.verdict).unwrap_or_default();
-            self.list(found, &title, Status::NotReady(why), false);
+            self.list(found, &title, if in_steam { Status::InSteam(game_id) } else { Status::NotReady(why) }, in_steam);
             return Ok(());
         }
         if game.place != found.place {

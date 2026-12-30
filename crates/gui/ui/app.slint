@@ -1,6 +1,10 @@
 import "../fonts/Barlow-Medium.ttf";
 import "../fonts/Barlow-SemiBold.ttf";
 import "../../engine/fonts/BarlowCondensed-Bold.ttf";
+import { Cove, Tick, Hint } from "look.slint";
+import { Sheet, Row } from "sheet.slint";
+
+export { Row }
 
 export struct Tile {
     title: string,
@@ -13,43 +17,10 @@ export struct Tile {
     size: float,
     x: float,
     y: float,
-    waiting: bool,
+    can-tick: bool,
     ticked: bool,
+    dim: bool,
     near: bool,
-}
-
-global Cove {
-    out property <color> air: #1c4650;
-    out property <color> water: #0f2c35;
-    out property <color> deep: #0a2129;
-    out property <color> foam: #8fc1c2;
-    out property <color> text: #eef6f4;
-    out property <color> quiet: #b3cccc;
-    out property <color> lamp: #ffcb47;
-    out property <color> on-lamp: #1a2a2e;
-    out property <duration> glide: 130ms;
-}
-
-component Tick inherits Rectangle {
-    in property <length> u;
-    in property <bool> on;
-    width: 28 * u;
-    height: 28 * u;
-    border-radius: self.width / 2;
-    background: on ? Cove.lamp : Cove.deep;
-    border-width: on ? 0px : 3 * u;
-    border-color: Cove.text;
-    if on: Path {
-        width: 15 * u;
-        height: 11.5 * u;
-        viewbox-width: 18;
-        viewbox-height: 14;
-        stroke: Cove.on-lamp;
-        stroke-width: 3.5 * u;
-        MoveTo { x: 1.5; y: 7; }
-        LineTo { x: 6.5; y: 12; }
-        LineTo { x: 16.5; y: 2; }
-    }
 }
 
 component Cover inherits Rectangle {
@@ -93,10 +64,10 @@ component Cover inherits Rectangle {
         source: tile.art;
         image-fit: cover;
     }
-    if tile.waiting && !tile.ticked: Rectangle {
+    if tile.dim: Rectangle {
         background: Cove.deep.with-alpha(0.72);
     }
-    if tile.waiting: Tick {
+    if tile.can-tick: Tick {
         x: parent.width - self.width - 6 * u;
         y: parent.height - self.height - 6 * u;
         u: root.u;
@@ -104,41 +75,11 @@ component Cover inherits Rectangle {
     }
 }
 
-// A controller button, or a key when the keyboard was used last.
-component Hint inherits HorizontalLayout {
-    in property <length> u;
-    in property <string> pad;
-    in property <string> key;
-    in property <string> does;
-    in property <bool> keyboard;
-    in property <color> ink: Cove.text;
-    in property <color> face: Cove.air;
-    callback chosen;
-    spacing: 10 * u;
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            height: 34 * u;
-            width: max(self.height, letter.preferred-width + 18 * u);
-            border-radius: keyboard ? 6 * u : self.height / 2;
-            background: face;
-            letter := Text {
-                text: keyboard ? key : pad;
-                color: ink;
-                font-family: "Barlow";
-                font-weight: 600;
-                font-size: 19 * u;
-            }
-        }
-    }
-    Text {
-        text: does;
-        color: ink;
-        font-family: "Barlow";
-        font-weight: 500;
-        font-size: 21 * u;
-        vertical-alignment: center;
-    }
+component Shore inherits Image {
+    in property <length> across;
+    width: across;
+    height: across * 440 / 1280;
+    source: @image-url("../art/cove.svg");
 }
 
 export component App inherits Window {
@@ -149,15 +90,32 @@ export component App inherits Window {
     in property <float> content-height;
     in property <float> cover-width: 172;
     in property <float> cover-height: 258;
-    in property <int> to-add;
-    in property <int> ticked;
-    in property <int> in-steam;
-    in property <bool> can-undo;
+    in property <bool> empty-above;
+    in property <string> headline;
+    in property <string> rest;
+    // The big button. Empty when there is nothing to do.
+    in property <string> go;
+    in property <string> choose-does;
+    in property <bool> has-options;
     in property <string> name;
     in property <string> about;
+    in property <bool> sheet-open;
+    in property <bool> busy;
+    in property <string> sheet-title;
+    in property <string> sheet-text;
+    in property <[Row]> rows;
+    in property <int> row-at;
+    in property <bool> typing;
     in property <bool> keyboard;
     in property <bool> still: true;
 
+    // Where the view and the waterline are at this moment of a glide.
+    property <float> top: root.scroll;
+    property <float> line: root.waterline;
+    animate top, line { duration: root.still ? 0ms : Cove.glide; easing: ease-out; }
+
+    // On a whole pixel, or a seam shows where the headline meets the covers.
+    property <length> header: round(112 * u / 1px) * 1px;
     out property <length> u: max(0.4px, min(root.width / 1280, root.height / 800));
     out property <float> units-wide: root.width / u;
     out property <float> units-high: root.height / u;
@@ -167,6 +125,15 @@ export component App inherits Window {
     callback pointed(int);
     callback wheel(float);
     callback add();
+    callback row-chosen(int);
+    callback row-pointed(int);
+    callback typed(string);
+    callback back();
+    callback menu();
+
+    public function start-typing(text: string) { sheet.start-typing(text); }
+    public function typed-text() -> string { return sheet.typed-text(); }
+    public function stop-typing() { keys.focus(); }
 
     title: "MachineCove";
     background: Cove.water;
@@ -186,15 +153,16 @@ export component App inherits Window {
             if (event.text == Key.PageUp) { return root.pressed("page-up") ? accept : reject; }
             if (event.text == Key.PageDown) { return root.pressed("page-down") ? accept : reject; }
             if (event.text == Key.Return || event.text == " ") { return root.pressed("choose") ? accept : reject; }
-            if (event.text == Key.Escape) { return root.pressed("close") ? accept : reject; }
+            if (event.text == Key.Escape) { return root.pressed("escape") ? accept : reject; }
+            if (event.text == Key.Backspace) { return root.pressed("back") ? accept : reject; }
             return root.pressed(event.text) ? accept : reject;
         }
     }
 
     // The scene: air, the waterline, and the covers.
     view := Rectangle {
-        y: 112 * u;
-        height: root.height - (112 + 104) * u;
+        y: root.header;
+        height: root.height - root.header - 104 * u;
         clip: true;
 
         TouchArea {
@@ -203,37 +171,43 @@ export component App inherits Window {
                 accept
             }
         }
+        // The sea bed stays put while the covers move over it.
+        Image {
+            y: parent.height - self.height;
+            width: parent.width;
+            height: max(parent.height, self.width * 584 / 1280);
+            source: @image-url("../art/deep.svg");
+            image-fit: fill;
+        }
 
         scene := Rectangle {
-            property <float> top: root.scroll;
-            property <float> line: root.waterline;
-            animate top, line { duration: root.still ? 0ms : Cove.glide; easing: ease-out; }
-            y: -top * u;
+            y: -root.top * u;
             width: parent.width;
             height: root.content-height * u;
 
             Rectangle {
                 y: -40 * u;
-                height: (scene.line + 40) * u;
+                height: (root.line + 40) * u;
                 background: Cove.air;
             }
+            Shore { across: root.width; y: root.line * u - self.height; }
             Rectangle {
-                y: scene.line * u;
+                y: root.line * u;
                 height: 3 * u;
                 background: Cove.foam;
             }
-            if root.to-add == 0: Text {
+            if root.empty-above: Text {
                 x: 48 * u;
                 y: 14 * u;
-                height: 96 * u;
-                text: "Every game in your folder is in Steam. Copy another one over and it shows up here.";
-                color: Cove.quiet;
-                font-size: 22 * u;
-                vertical-alignment: center;
+                width: 430 * u;
+                text: root.rest;
+                color: Cove.text;
+                font-size: 24 * u;
+                wrap: word-wrap;
             }
             Text {
                 x: 48 * u;
-                y: (scene.line + 20) * u;
+                y: (root.line + 20) * u;
                 text: "In Steam";
                 color: Cove.text;
                 font-weight: 600;
@@ -276,13 +250,16 @@ export component App inherits Window {
 
     Rectangle {
         y: 0px;
-        height: 113 * u;
+        height: root.header;
+        clip: true;
         background: Cove.air;
+        // The same cove goes on behind the headline, so that covers slide under the sky.
+        Shore { across: root.width; y: root.header + (root.line - root.top) * u - self.height; }
         HorizontalLayout {
             padding-left: 48 * u;
             padding-right: 48 * u;
             Text {
-                text: root.to-add == 0 ? "All games added" : root.to-add == 1 ? "1 game to add" : root.to-add + " games to add";
+                text: root.headline;
                 color: Cove.text;
                 font-family: "Barlow Condensed";
                 font-weight: 700;
@@ -290,12 +267,12 @@ export component App inherits Window {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            if root.to-add > 0: VerticalLayout {
+            if root.go != "": VerticalLayout {
                 alignment: center;
                 button := Rectangle {
                     height: 58 * u;
                     border-radius: 8 * u;
-                    background: root.ticked == 0 ? Cove.water : touch.has-hover ? Cove.lamp.brighter(12%) : Cove.lamp;
+                    background: touch.has-hover ? Cove.lamp.brighter(12%) : Cove.lamp;
                     HorizontalLayout {
                         padding-left: 20 * u;
                         padding-right: 24 * u;
@@ -304,9 +281,9 @@ export component App inherits Window {
                             pad: "X";
                             key: "X";
                             keyboard: root.keyboard;
-                            ink: root.ticked == 0 ? Cove.quiet : Cove.on-lamp;
-                            face: root.ticked == 0 ? Cove.air : Cove.on-lamp.with-alpha(0.16);
-                            does: root.ticked == 0 ? "Nothing ticked" : root.ticked == 1 ? "Add 1 game to Steam" : "Add " + root.ticked + " games to Steam";
+                            ink: Cove.on-lamp;
+                            face: Cove.on-lamp.with-alpha(0.16);
+                            does: root.go;
                         }
                     }
                     touch := TouchArea { clicked => { root.add(); } }
@@ -341,15 +318,41 @@ export component App inherits Window {
                     overflow: elide;
                 }
             }
-            if root.tiles.length > root.at && root.tiles[root.at].waiting: Hint {
-                u: root.u;
-                pad: "A";
-                key: "Enter";
-                keyboard: root.keyboard;
-                does: root.tiles[root.at].ticked ? "Leave out" : "Include";
+            if root.choose-does != "": Hint { u: root.u; pad: "A"; key: "Enter"; keyboard: root.keyboard; does: root.choose-does; }
+            if root.has-options: Hint { u: root.u; pad: "Y"; key: "O"; keyboard: root.keyboard; does: "Options"; }
+            Rectangle {
+                horizontal-stretch: 0;
+                HorizontalLayout { Hint { u: root.u; pad: "☰"; key: "Esc"; keyboard: root.keyboard; does: "Menu"; } }
+                TouchArea { clicked => { root.menu(); } }
             }
-            if root.can-undo: Hint { u: root.u; pad: "B"; key: "B"; keyboard: root.keyboard; does: "Take back"; }
-            Hint { u: root.u; pad: "☰"; key: "Esc"; keyboard: root.keyboard; does: "Close"; }
         }
+    }
+
+    // Everything behind the panel steps back.
+    Rectangle {
+        visible: root.sheet-open;
+        background: Cove.deep.with-alpha(0.62);
+        TouchArea { clicked => { root.back(); } }
+    }
+    sheet := Sheet {
+        property <float> out: root.sheet-open ? 0 : 1;
+        animate out { duration: root.still ? 0ms : 180ms; easing: ease-out; }
+        visible: out < 0.99;
+        width: 560 * u;
+        x: root.width - self.width * (1 - out);
+        height: root.height;
+        u: root.u;
+        heading: root.sheet-title;
+        message: root.sheet-text;
+        rows: root.rows;
+        at: root.row-at;
+        still: root.still;
+        keyboard: root.keyboard;
+        typing: root.typing;
+        busy: root.busy;
+        chosen(i) => { root.row-chosen(i); }
+        pointed(i) => { root.row-pointed(i); }
+        typed(text) => { root.typed(text); }
+        left() => { root.back(); }
     }
 }

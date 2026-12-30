@@ -28,6 +28,13 @@ pub struct Set {
     painted: bool,
 }
 
+impl Set {
+    /// Pictures that were chosen rather than looked up.
+    pub fn ready(game: Titled, pictures: Vec<Picture>) -> Self {
+        Self { game, pictures, painted: false }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Given {
     file: PathBuf,

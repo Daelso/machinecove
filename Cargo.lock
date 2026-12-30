@@ -2896,6 +2896,7 @@ dependencies = [
  "clap",
  "machinecove-core",
  "machinecove-engine",
+ "machinecove-gui",
  "machinecove-testkit",
  "tempfile",
 ]
@@ -2935,8 +2936,10 @@ dependencies = [
  "image",
  "machinecove-core",
  "machinecove-engine",
+ "machinecove-testkit",
  "slint",
  "slint-build",
+ "tempfile",
 ]
 
 [[package]]

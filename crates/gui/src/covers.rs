@@ -1,28 +1,27 @@
 //! Loads pictures off the main thread, and only for covers on or near the screen.
 
 use image::imageops::FilterType;
-use machinecove_engine::art;
-use machinecove_engine::update::Web;
+use machinecove_engine::art::{Gallery, Kind};
+use machinecove_engine::web::Web;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
 pub type Picture = SharedPixelBuffer<Rgba8Pixel>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     File(PathBuf),
-    /// Look the title up in Steam's store, and keep the answer in this folder.
-    Store {
-        title: String,
-        cache: PathBuf,
-    },
+    /// Look this title up in Steam's store.
+    Store(String),
+    /// Only a painted cover.
+    None,
 }
 
 pub struct Request {
-    pub game: usize,
+    pub key: String,
     pub source: Source,
     pub size: (u32, u32),
 }
@@ -32,18 +31,18 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn start(done: impl Fn(usize, Option<Picture>) + Send + Sync + 'static) -> Self {
+    pub fn start(gallery: Gallery, done: impl Fn(Request, Option<Picture>) + Send + Sync + 'static) -> Self {
         let (send, receive) = channel();
         let receive: Arc<Mutex<Receiver<Request>>> = Arc::new(Mutex::new(receive));
         let done = Arc::new(done);
         for _ in 0..4 {
-            let (receive, done) = (receive.clone(), done.clone());
+            let (receive, done, gallery) = (receive.clone(), done.clone(), gallery.clone());
             std::thread::spawn(move || {
                 loop {
                     let next = receive.lock().ok().and_then(|r| r.recv().ok());
                     let Some(request) = next else { return };
-                    let picture = bytes(&request.source).and_then(|b| decode(&b, request.size));
-                    done(request.game, picture);
+                    let picture = bytes(&request.source, &gallery).and_then(|b| decode(&b, request.size));
+                    done(request, picture);
                 }
             });
         }
@@ -55,23 +54,15 @@ impl Loader {
     }
 }
 
-fn bytes(source: &Source) -> Option<Vec<u8>> {
+fn bytes(source: &Source, gallery: &Gallery) -> Option<Vec<u8>> {
     match source {
+        Source::None => None,
         Source::File(path) => fs::read(path).ok(),
-        Source::Store { title, cache } => {
-            let kept = cache.join(name_for(title));
-            if let Ok(bytes) = fs::read(&kept) {
-                return Some(bytes);
-            }
-            let found = art::cover(title, &Web).ok()??;
-            let _ = fs::create_dir_all(cache).and_then(|()| fs::write(&kept, &found));
-            Some(found)
+        Source::Store(title) => {
+            let found = gallery.from_store(title, &Web::brief()).ok()?;
+            found.into_iter().find(|p| p.kind == Kind::Cover).map(|p| p.bytes)
         }
     }
-}
-
-fn name_for(title: &str) -> String {
-    title.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(80).collect()
 }
 
 fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Option<Picture> {
@@ -90,9 +81,4 @@ fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Option<Picture> {
     };
     let rgba = picture.into_rgba8();
     Some(Picture::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
-}
-
-/// The upright cover Steam already shows for a shortcut.
-pub fn in_steam(grid: &Path, app_id: u32) -> Option<PathBuf> {
-    ["png", "jpg", "jpeg"].iter().map(|e| grid.join(format!("{app_id}p.{e}"))).find(|p| p.is_file())
 }
