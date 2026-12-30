@@ -1,0 +1,9 @@
+[package]
+name = "machinecove-testkit"
+description = "Fake games and a fake Steam folder for tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
