@@ -199,7 +199,7 @@ fn travel(pose: &Pose) -> Option<Timer> {
             let _ = slint::quit_event_loop();
         }
         steps += 1;
-        let step = if (steps / 80).is_multiple_of(2) { Step::Down } else { Step::Up };
+        let step = if (steps / 60).is_multiple_of(2) { Step::Down } else { Step::Up };
         with_window(|w| w.act(Action::Move(step)));
     });
     Some(timer)
