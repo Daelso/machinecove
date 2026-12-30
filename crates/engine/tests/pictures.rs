@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use machinecove_engine::album::{Album, Titled};
 use machinecove_engine::art::{Gallery, Kind, give, painted};
 use machinecove_engine::steam::Steam;
 use machinecove_engine::web::Download;
 use machinecove_engine::{Error, Result};
-use machinecove_testkit::{FakeSteam, RECENT_USER};
+use machinecove_testkit::{FakeSteam, ForeignShortcut, RECENT_USER, shortcuts_file};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -66,6 +67,23 @@ impl World {
 
     fn gallery(&self) -> Gallery {
         Gallery::new(&self.dir.path().join("cache"))
+    }
+
+    fn album(&self) -> Album {
+        Album::new(self.dir.path(), &self.dir.path().join("cache"))
+    }
+
+    /// Finds and places the pictures for shortcut 99.
+    fn illustrate(&self, title: &str, shop: &Shop) -> usize {
+        let games = [Titled { app_id: 99, title: title.into() }];
+        let found = self.album().gather(&self.steam, RECENT_USER, &games, shop, &|| {});
+        self.album().place(&self.steam, RECENT_USER, &found).unwrap()
+    }
+
+    fn list_in_steam(&self, ids: &[u32]) {
+        let all: Vec<ForeignShortcut> =
+            ids.iter().map(|id| ForeignShortcut { app_id: *id, name: "x".into(), ..Default::default() }).collect();
+        fs::write(self.steam.shortcuts_path(RECENT_USER), shortcuts_file(&all)).unwrap();
     }
 
     fn files(&self) -> BTreeMap<String, Vec<u8>> {
@@ -144,4 +162,54 @@ fn painted_covers_work_for_any_title() {
             assert_eq!((p.width(), p.height()), size, "{title}");
         }
     }
+}
+
+#[test]
+fn pictures_go_away_with_their_shortcut_but_only_ours() {
+    let w = World::new();
+    w.list_in_steam(&[99]);
+    assert_eq!(w.illustrate("Darkwood", &shop()), 1);
+    w.album().tidy(&w.steam, RECENT_USER).unwrap();
+    assert_eq!(w.files().len(), 4, "the game is still in Steam");
+    // The user replaces one of them, and has one for another game.
+    fs::write(w.grid.join("99_hero.jpg"), "mine").unwrap();
+    fs::write(w.grid.join("55p.png"), "mine").unwrap();
+    w.list_in_steam(&[]);
+    w.album().tidy(&w.steam, RECENT_USER).unwrap();
+    assert_eq!(w.files().keys().collect::<Vec<_>>(), ["55p.png", "99_hero.jpg"]);
+}
+
+#[test]
+fn a_painted_cover_makes_way_once_the_store_answers() {
+    let w = World::new();
+    assert_eq!(w.illustrate("Darkwood", &Shop { offline: true, ..shop() }), 1);
+    assert_eq!(w.files().keys().collect::<Vec<_>>(), ["99.png", "99p.png"]);
+    assert_eq!(w.illustrate("Darkwood", &shop()), 1);
+    assert_eq!(w.files().keys().collect::<Vec<_>>(), ["99.jpg", "99_hero.jpg", "99_logo.png", "99p.jpg"]);
+    assert_eq!(w.illustrate("Darkwood", &shop()), 0, "nothing is left to do");
+}
+
+#[test]
+fn a_corrected_title_gets_new_pictures_unless_the_user_chose_their_own() {
+    let w = World::new();
+    w.illustrate("Drkwood", &shop());
+    assert_eq!(w.illustrate("Darkwood", &shop()), 1);
+    assert_eq!(w.files().len(), 4);
+
+    let w = World::new();
+    w.illustrate("Drkwood", &shop());
+    fs::write(w.grid.join("99p.png"), "mine").unwrap();
+    w.illustrate("Darkwood", &shop());
+    assert_eq!(w.files()["99p.png"], b"mine");
+    assert!(!w.files().contains_key("99p.jpg"));
+}
+
+#[test]
+fn without_internet_the_store_is_not_asked_again_and_again() {
+    let w = World::new();
+    let shop = Shop { offline: true, ..shop() };
+    let games: Vec<Titled> = (0..50).map(|i| Titled { app_id: i, title: format!("Game {i}") }).collect();
+    let found = w.album().gather(&w.steam, RECENT_USER, &games, &shop, &|| {});
+    assert_eq!(found.len(), 50);
+    assert!(shop.asked.lock().unwrap().len() <= 8);
 }

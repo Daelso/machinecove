@@ -12,7 +12,9 @@ use machinecove_core::detect::Verdict;
 use machinecove_core::names::{is_unsafe_to_show, shown};
 use machinecove_core::shortcuts::{Field, NewShortcut, Shortcut, Shortcuts};
 use machinecove_core::title::same_game;
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +38,48 @@ pub struct Options {
     pub add_back: bool,
     /// Titles or folder names to leave out this time.
     pub exclude: Vec<String>,
+    /// The user's own choices, by the game's folder.
+    pub choices: BTreeMap<PathBuf, Choice>,
+}
+
+/// What the user decided about one game. Anything not chosen is worked out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub title: Option<String>,
+    pub exe: Option<PathBuf>,
+    pub tool: Option<String>,
+    /// Add it even if it is uncertain, was removed in Steam or was added by hand; or never add it.
+    pub include: Option<bool>,
+}
+
+/// Where a game stands, for the user to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    New,
+    /// The program is only a guess, for this reason.
+    Unsure(String),
+    LeftOut,
+    /// The user took it out of Steam.
+    Removed,
+    /// The user added it to Steam without MachineCove.
+    ByHand(u32),
+    InSteam(u32),
+    /// It cannot be added, for this reason.
+    NotReady(String),
+}
+
+/// One game found in the folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub place: PathBuf,
+    pub title: String,
+    pub exe: Option<PathBuf>,
+    pub tool: String,
+    pub programs: Vec<PathBuf>,
+    pub status: Status,
+    /// Whether this plan adds it, takes it over or already manages it.
+    pub included: bool,
 }
 
 impl Default for Options {
@@ -47,6 +91,7 @@ impl Default for Options {
             remove_missing: false,
             add_back: false,
             exclude: Vec::new(),
+            choices: BTreeMap::new(),
         }
     }
 }
@@ -108,11 +153,28 @@ pub struct Plan {
     pub user: u32,
     pub changes: Vec<Change>,
     pub notes: Vec<Note>,
+    pub games: Vec<Listed>,
+    /// Managed games whose folder is gone.
+    pub missing: Vec<String>,
+    app_ids: BTreeSet<u32>,
     /// Reasons a real apply must not go ahead yet.
     pub problems: Vec<String>,
     pub shortcuts: FileChange,
     pub config: FileChange,
     pub library: Library,
+}
+
+impl Plan {
+    /// Whether a shortcut is in Steam once this plan is written.
+    pub fn in_steam(&self, app_id: u32) -> bool {
+        self.app_ids.contains(&app_id)
+    }
+
+    /// Two plans with the same fingerprint make the same changes for the same account.
+    pub fn fingerprint(&self) -> String {
+        let hash = Sha256::digest(format!("{} {:?}", self.user, self.changes));
+        hash.iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 pub fn plan(steam: &Steam, user: u32, library: &Library, scans: &[ScanResult], options: &Options) -> Result<Plan> {
@@ -139,6 +201,8 @@ pub fn plan(steam: &Steam, user: u32, library: &Library, scans: &[ScanResult], o
         library: library.clone(),
         changes: Vec::new(),
         notes: Vec::new(),
+        games: Vec::new(),
+        missing: Vec::new(),
     };
     for scan in scans {
         if let Some(problem) = &scan.problem {
@@ -177,6 +241,9 @@ pub fn plan(steam: &Steam, user: u32, library: &Library, scans: &[ScanResult], o
         user,
         changes: planner.changes,
         notes: planner.notes,
+        games: planner.games,
+        missing: planner.missing,
+        app_ids: planner.shortcuts.list().iter().map(|s| s.app_id).collect(),
         problems,
         shortcuts: FileChange { path: shortcuts_path, before: shortcuts_before, after: shortcuts_after },
         config: FileChange { path: config_path, before: config_before, after: config_after },
@@ -193,12 +260,14 @@ struct Planner<'a> {
     ids_in_use: BTreeSet<u32>,
     /// The account's shortcuts before any change.
     existing: Vec<Shortcut>,
-    mapping: std::collections::BTreeMap<String, String>,
+    mapping: BTreeMap<String, String>,
     shortcuts: Shortcuts,
     tool_edits: Vec<(u32, Option<String>)>,
     library: Library,
     changes: Vec<Change>,
     notes: Vec<Note>,
+    games: Vec<Listed>,
+    missing: Vec<String>,
 }
 
 impl Planner<'_> {
@@ -206,8 +275,27 @@ impl Planner<'_> {
         self.notes.push(Note { title: title.into(), text: text.into() });
     }
 
+    fn list(&mut self, found: &Found, title: &str, status: Status, included: bool) {
+        let known = self.library.games.iter().find(|g| g.place == found.place);
+        let exe = known.map(|g| g.exe_edit.as_ref().unwrap_or(&g.exe)).or(found.exe.as_ref()).cloned();
+        let choice = self.options.choices.get(&found.place).and_then(|c| c.tool.clone());
+        let tool = known.and_then(|g| g.tool_edit.clone()).or(choice).unwrap_or_else(|| self.default_tool.clone());
+        let (place, programs) = (found.place.clone(), found.programs.clone());
+        self.games.push(Listed { place, title: title.into(), exe, tool, programs, status, included });
+    }
+
     fn consider(&mut self, found: &Found) -> Result<()> {
-        let title = found.title.text.clone();
+        let choice = self.options.choices.get(&found.place).cloned().unwrap_or_default();
+        let mut found = found.clone();
+        if let Some(exe) = choice.exe.as_ref().filter(|e| e.is_file()) {
+            found.exe_size = exe.metadata().map_or(0, |m| m.len());
+            found.exe = Some(exe.clone());
+            if !matches!(found.detection.verdict, Verdict::StillCopying(_)) {
+                found.detection.verdict = Verdict::Sure;
+            }
+        }
+        let found = &found;
+        let title = choice.title.clone().unwrap_or_else(|| found.title.text.clone());
         let place = crate::scan::name_of(&found.place);
         if self.options.exclude.iter().any(|x| x.eq_ignore_ascii_case(&title) || x.eq_ignore_ascii_case(&place)) {
             self.note(&title, "left out, as you asked");
@@ -215,24 +303,61 @@ impl Planner<'_> {
         }
         let known = self.library.games.iter().position(|g| g.place == found.place).or_else(|| self.moved_from(found));
         if let Some(at) = known {
-            return self.refresh(at, found);
+            if let Some(game) = self.library.games.get_mut(at) {
+                game.title_edit = choice.title.or(game.title_edit.take());
+                game.exe_edit = choice.exe.filter(|e| e.is_file()).or(game.exe_edit.take());
+                game.tool_edit = choice.tool.or(game.tool_edit.take());
+            }
+            return self.refresh(at, found, choice.include);
+        }
+        if let Some(shortcut) = self.made_by_hand(found) {
+            let wanted = match &self.options.take_over {
+                TakeOver::None => false,
+                TakeOver::All => true,
+                TakeOver::Only(ids) => ids.contains(&shortcut.app_id),
+            } || choice.include == Some(true);
+            self.list(found, &shortcut.name, Status::ByHand(shortcut.app_id), wanted);
+            return self.offer_take_over(&shortcut, found, wanted, &choice);
         }
         let Some(exe) = &found.exe else {
             self.explain_skip(&title, &found.detection.verdict);
+            if let Some(why) = not_ready(&found.detection.verdict) {
+                self.list(found, &title, Status::NotReady(why), false);
+            }
             return Ok(());
         };
-        if let Some(shortcut) = self.made_by_hand(found) {
-            return self.offer_take_over(&shortcut, found);
+        if choice.include == Some(false) {
+            self.note(&title, "left out, as you asked before");
+            self.list(found, &title, Status::LeftOut, false);
+            return Ok(());
         }
-        match &found.detection.verdict {
-            Verdict::Sure => {}
-            Verdict::Check(_) if self.options.include_uncertain => {}
-            other => {
-                self.explain_skip(&title, other);
+        let target = match self.target(exe) {
+            Ok(target) => target,
+            Err(problem) => {
+                self.note(&title, problem.0.clone());
+                self.list(found, &title, Status::NotReady(problem.0), false);
                 return Ok(());
             }
-        }
-        let Some(target) = self.target(&title, exe) else { return Ok(()) };
+        };
+        let status = match &found.detection.verdict {
+            Verdict::Sure => Status::New,
+            Verdict::Check(why) => {
+                let wanted = self.options.include_uncertain || choice.include == Some(true);
+                if !wanted {
+                    self.explain_skip(&title, &found.detection.verdict);
+                    self.list(found, &title, Status::Unsure(why.clone()), false);
+                    return Ok(());
+                }
+                Status::Unsure(why.clone())
+            }
+            other => {
+                self.explain_skip(&title, other);
+                if let Some(why) = not_ready(other) {
+                    self.list(found, &title, Status::NotReady(why), false);
+                }
+                return Ok(());
+            }
+        };
         let app_id = appid::allocate(&target.exe, &title, |id| self.ids_in_use.contains(&id));
         self.ids_in_use.insert(app_id);
         self.library.games.push(Game {
@@ -241,28 +366,32 @@ impl Planner<'_> {
             exe: exe.clone(),
             exe_size: found.exe_size,
             product: found.product.clone(),
-            title,
+            title: found.title.text.clone(),
             launch_options: String::new(),
-            title_edit: None,
-            exe_edit: None,
-            tool_edit: None,
+            title_edit: choice.title,
+            exe_edit: choice.exe.filter(|e| e.is_file()),
+            tool_edit: choice.tool,
             excluded: false,
             written: Default::default(),
             tool_written: None,
         });
+        self.list(found, &title, status, true);
         self.add(self.library.games.len() - 1)
     }
 
     /// A known game: put it on this account if it is not there yet, and carry over changes.
-    fn refresh(&mut self, at: usize, found: &Found) -> Result<()> {
+    fn refresh(&mut self, at: usize, found: &Found, include: Option<bool>) -> Result<()> {
         let Some(game) = self.library.games.get_mut(at) else { return Ok(()) };
         let title = game.title_edit.clone().unwrap_or_else(|| game.title.clone());
         if game.excluded {
             self.note(&title, "left out, as you asked before");
+            self.list(found, &title, Status::LeftOut, false);
             return Ok(());
         }
         if let Verdict::StillCopying(_) = found.detection.verdict {
             self.explain_skip(&title, &found.detection.verdict);
+            let why = not_ready(&found.detection.verdict).unwrap_or_default();
+            self.list(found, &title, Status::NotReady(why), false);
             return Ok(());
         }
         if game.place != found.place {
@@ -287,12 +416,47 @@ impl Planner<'_> {
         }
         let (app_id, was_added) = (game.app_id, game.written.contains_key(&self.user));
         match self.shortcuts.find(app_id) {
-            Some(current) => self.update(at, &current),
-            None if was_added && !self.options.add_back => {
+            Some(_) if include == Some(false) => {
+                self.list(found, &title, Status::InSteam(app_id), false);
+                self.take_out(app_id, title);
+                Ok(())
+            }
+            None if include == Some(false) => {
+                self.note(&title, "left out, as you asked before");
+                self.list(found, &title, Status::LeftOut, false);
+                Ok(())
+            }
+            Some(current) => {
+                self.list(found, &title, Status::InSteam(app_id), true);
+                self.update(at, &current)
+            }
+            None if was_added => {
+                let include = include == Some(true) || self.options.add_back;
+                self.list(found, &title, Status::Removed, include);
+                if include {
+                    return self.add(at);
+                }
                 self.note(&title, "you removed this from Steam, so it stays out");
                 Ok(())
             }
-            None => self.add(at),
+            None => {
+                self.list(found, &title, Status::New, true);
+                self.add(at)
+            }
+        }
+    }
+
+    /// Takes a game off this account. Its entry stays in the library, so it gets the same ID, and with it
+    /// the same saves, if it ever comes back.
+    fn take_out(&mut self, app_id: u32, title: String) {
+        let tool = self.mapping.get(&app_id.to_string()).cloned();
+        if self.shortcuts.remove(app_id) {
+            self.changes.push(Change::Remove { app_id, title, tool });
+        }
+        // The Proton choice is shared with other accounts.
+        let users = self.library.games.iter().find(|g| g.app_id == app_id).map(|g| g.written.len());
+        if users.unwrap_or(0) <= 1 {
+            self.tool_edits.push((app_id, None));
         }
     }
 
@@ -376,13 +540,8 @@ impl Planner<'_> {
         Ok(())
     }
 
-    fn offer_take_over(&mut self, shortcut: &Shortcut, found: &Found) -> Result<()> {
+    fn offer_take_over(&mut self, shortcut: &Shortcut, found: &Found, wanted: bool, choice: &Choice) -> Result<()> {
         let app_id = shortcut.app_id;
-        let wanted = match &self.options.take_over {
-            TakeOver::None => false,
-            TakeOver::All => true,
-            TakeOver::Only(ids) => ids.contains(&app_id),
-        };
         if !wanted {
             self.note(
                 &found.title.text,
@@ -390,7 +549,7 @@ impl Planner<'_> {
             );
             return Ok(());
         }
-        let mut written = std::collections::BTreeMap::new();
+        let mut written = BTreeMap::new();
         written.insert(
             self.user,
             Written {
@@ -414,9 +573,9 @@ impl Planner<'_> {
             launch_options: shortcut.launch_options.clone(),
             // What the user set up by hand counts as their choice. A Proton version they picked is kept
             // too, because it was not written by MachineCove.
-            title_edit: (!has_default_name).then(|| shortcut.name.clone()),
-            exe_edit: Some(exe),
-            tool_edit: None,
+            title_edit: choice.title.clone().or((!has_default_name).then(|| shortcut.name.clone())),
+            exe_edit: Some(choice.exe.clone().filter(|e| e.is_file()).unwrap_or(exe)),
+            tool_edit: choice.tool.clone(),
             tool_written: None,
             excluded: false,
             written,
@@ -433,6 +592,7 @@ impl Planner<'_> {
             let title = game.title_edit.clone().unwrap_or_else(|| game.title.clone());
             if !self.options.remove_missing {
                 self.note(&title, "its folder is missing; use --remove-missing to take it out of Steam");
+                self.missing.push(title);
                 continue;
             }
             let tool = self.mapping.get(&game.app_id.to_string()).cloned();
@@ -475,21 +635,24 @@ impl Planner<'_> {
     fn desired(&mut self, at: usize) -> Option<(u32, String, Target, String)> {
         let game = self.library.games.get(at)?.clone();
         let title = game.title_edit.unwrap_or(game.title);
-        let target = self.target(&title, game.exe_edit.as_ref().unwrap_or(&game.exe))?;
-        Some((game.app_id, title, target, game.launch_options))
+        match self.target(game.exe_edit.as_ref().unwrap_or(&game.exe)) {
+            Ok(target) => Some((game.app_id, title, target, game.launch_options)),
+            Err(problem) => {
+                self.note(&title, problem.0);
+                None
+            }
+        }
     }
 
-    /// The paths in Steam's form, or a note if Steam has no way to store them.
-    fn target(&mut self, title: &str, exe: &Path) -> Option<Target> {
+    /// The paths in Steam's form, or why Steam cannot store them.
+    fn target(&self, exe: &Path) -> Result<Target> {
         let (Some(path), Some(folder)) = (exe.to_str(), exe.parent().and_then(Path::to_str)) else {
-            self.note(title, "its path contains characters that are not valid text; rename the folder to add it");
-            return None;
+            return Err(Error::new(
+                "its path contains characters that are not valid text; rename the folder to add it",
+            ));
         };
-        if let Err(problem) = check_path(path) {
-            self.note(title, problem.0);
-            return None;
-        }
-        Some(Target { exe: format!("\"{path}\""), start_dir: format!("\"{folder}\"") })
+        check_path(path)?;
+        Ok(Target { exe: format!("\"{path}\""), start_dir: format!("\"{folder}\"") })
     }
 
     fn tool_for(&self, at: usize) -> Result<String> {
@@ -509,6 +672,15 @@ impl Planner<'_> {
             Verdict::NoProgram => "no Windows game found here".into(),
         };
         self.note(title, text);
+    }
+}
+
+/// Why something that looks like a game cannot be added yet. `None` for things that are not games.
+fn not_ready(verdict: &Verdict) -> Option<String> {
+    match verdict {
+        Verdict::NeedsInstalling => Some("Needs installing first: only an installer was found".into()),
+        Verdict::StillCopying(_) => Some("Still copying".into()),
+        _ => None,
     }
 }
 

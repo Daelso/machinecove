@@ -3,16 +3,20 @@
 //! A [`plan::Plan`] holds the new file contents in memory. Only [`apply`] writes them, with Steam closed
 //! and after a backup.
 
+pub mod album;
 pub mod apply;
 pub mod art;
 pub mod backup;
 pub mod control;
+pub mod cove;
 pub mod error;
 mod files;
 pub mod library;
 pub mod plan;
 pub mod scan;
+pub mod settings;
 pub mod steam;
+pub mod trip;
 pub mod update;
 pub mod web;
 

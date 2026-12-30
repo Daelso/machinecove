@@ -234,6 +234,7 @@ fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool, yes: bool) -> 
         remove_missing: choices.remove_missing,
         add_back: choices.add_back,
         exclude: choices.exclude.clone(),
+        ..Options::default()
     };
     let scans = scan_folders(folders)?;
     let job = Job {

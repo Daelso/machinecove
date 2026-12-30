@@ -134,14 +134,20 @@ impl Gallery {
 
     /// Every picture for a title. A game the store does not know gets a painted cover.
     pub fn pictures(&self, title: &str, web: &dyn Download) -> Result<Vec<Picture>> {
-        let mut found = self.from_store(title, web)?;
+        Ok(Self::or_painted(self.from_store(title, web)?, title))
+    }
+
+    /// Adds painted covers to a set that has no cover.
+    pub fn or_painted(mut found: Vec<Picture>, title: &str) -> Vec<Picture> {
         if !found.iter().any(|p| p.kind == Kind::Cover) {
             found.retain(|p| p.kind != Kind::Wide);
             for kind in [Kind::Cover, Kind::Wide] {
-                found.push(Picture { kind, bytes: painted::picture(title, kind)? });
+                if let Ok(bytes) = painted::picture(title, kind) {
+                    found.push(Picture { kind, bytes });
+                }
             }
         }
-        Ok(found)
+        found
     }
 
     /// Only the store's own pictures, or none.

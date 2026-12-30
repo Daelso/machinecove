@@ -26,7 +26,7 @@ pub struct NewShortcut {
 }
 
 /// The fields MachineCove may change on an existing shortcut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
     Name,
     Exe,

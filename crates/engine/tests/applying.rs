@@ -1,12 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use machinecove_engine::album::Album;
 use machinecove_engine::apply::{Job, Program, Restart, add_program, apply, undo, whole_files};
 use machinecove_engine::backup;
 use machinecove_engine::control::{Mode, State, SteamControl};
+use machinecove_engine::cove::Cove;
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::Options;
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
 use machinecove_engine::steam::Steam;
+use machinecove_engine::web::Download;
 use machinecove_engine::{Error, Result};
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, RECENT_USER, write};
 use std::cell::{Cell, RefCell};
@@ -352,4 +355,59 @@ fn only_the_last_ten_backups_are_kept() {
         w.apply(&Pretend::new()).unwrap();
     }
     assert_eq!(backup::list(&w.backups).unwrap().len(), 10);
+}
+
+struct NoInternet;
+
+impl Download for NoInternet {
+    fn get(&self, _: &str, _: u64) -> Result<Option<Vec<u8>>> {
+        Err(Error::new("offline"))
+    }
+}
+
+#[test]
+fn a_game_gets_its_pictures_with_the_shortcut_and_loses_them_with_undo() {
+    let w = World::new();
+    let steam = Pretend::new();
+    let album = Album::new(w.library.parent().unwrap(), &w.dir.path().join("cache"));
+    let cove = Cove {
+        steam: &w.steam,
+        user: RECENT_USER,
+        data: w.library.parent().unwrap(),
+        album: &album,
+        web: &NoInternet,
+        control: &steam,
+    };
+    assert_eq!((cove.library(), cove.backups()), (w.library.clone(), w.backups.clone()));
+    let grid = w.steam.shortcuts_path(RECENT_USER).with_file_name("grid");
+    let count = || fs::read_dir(&grid).map_or(0, |d| d.count());
+    let plan = cove.preview(&w.scans, &w.options).unwrap();
+    let done = cove.apply(&w.scans, &w.options, &plan, &mut |_| {}).unwrap();
+    assert!(done.outcome.is_some() && done.pictures >= 1);
+    assert_eq!(count(), 2 * done.pictures);
+
+    // Only pictures are missing: Steam stays open.
+    fs::remove_dir_all(&grid).unwrap();
+    let plan = cove.preview(&w.scans, &w.options).unwrap();
+    assert_eq!((plan.changes.len(), cove.wanting(&plan).len()), (0, done.pictures));
+    let log = steam.log.borrow().len();
+    let again = cove.apply(&w.scans, &w.options, &plan, &mut |_| {}).unwrap();
+    assert!(again.outcome.is_none() && again.pictures == done.pictures);
+    assert_eq!(steam.log.borrow().len(), log);
+
+    cove.undo(&mut |_| {}).unwrap();
+    assert_eq!(count(), 0);
+}
+
+#[test]
+fn a_failed_apply_leaves_no_pictures_behind() {
+    let w = World::new();
+    let steam = Pretend { closes: false, ..Pretend::new() };
+    let album = Album::new(w.library.parent().unwrap(), &w.dir.path().join("cache"));
+    let data = w.library.parent().unwrap();
+    let cove = Cove { steam: &w.steam, user: RECENT_USER, data, album: &album, web: &NoInternet, control: &steam };
+    let plan = cove.preview(&w.scans, &w.options).unwrap();
+    assert!(cove.apply(&w.scans, &w.options, &plan, &mut |_| {}).is_err());
+    let grid = w.steam.shortcuts_path(RECENT_USER).with_file_name("grid");
+    assert_eq!(fs::read_dir(&grid).map_or(0, |d| d.count()), 0);
 }

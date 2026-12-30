@@ -1,0 +1,71 @@
+//! What the user chose in the window.
+
+use crate::plan::{Choice, Options};
+use crate::steam::read_or_empty;
+use crate::{Error, Result, files};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    version: u32,
+    #[serde(default)]
+    pub folders: Vec<PathBuf>,
+    /// The Steam account. `None` means the one used last.
+    #[serde(default)]
+    pub user: Option<u32>,
+    /// Proton for games without a choice of their own. `None` means Proton Experimental.
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// Take games out of Steam when their folder is gone.
+    #[serde(default)]
+    pub remove_missing: bool,
+    #[serde(default)]
+    pub choices: BTreeMap<PathBuf, Choice>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            folders: Vec::new(),
+            user: None,
+            tool: None,
+            remove_missing: false,
+            choices: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = read_or_empty(path)?;
+        if bytes.is_empty() {
+            return Ok(Self::default());
+        }
+        let settings: Self =
+            serde_json::from_slice(&bytes).map_err(|e| Error::at(path, format!("the settings are damaged: {e}")))?;
+        if settings.version > VERSION {
+            return Err(Error::at(path, "written by a newer version of MachineCove"));
+        }
+        Ok(settings)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| Error::new(e.to_string()))?;
+        files::replace(path, &bytes)
+    }
+
+    pub fn options(&self) -> Options {
+        let usual = Options::default();
+        Options {
+            tool: self.tool.clone().unwrap_or(usual.tool),
+            remove_missing: self.remove_missing,
+            choices: self.choices.clone(),
+            ..usual
+        }
+    }
+}

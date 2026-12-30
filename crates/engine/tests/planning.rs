@@ -3,7 +3,7 @@
 use machinecove_core::compat;
 use machinecove_core::shortcuts::Shortcuts;
 use machinecove_engine::library::Library;
-use machinecove_engine::plan::{Change, Options, Plan, TakeOver, plan};
+use machinecove_engine::plan::{Change, Choice, Options, Plan, Status, TakeOver, plan};
 use machinecove_engine::scan::{ScanOptions, scan};
 use machinecove_engine::steam::Steam;
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, ForeignShortcut, RECENT_USER, write};
@@ -40,7 +40,7 @@ impl World {
         plan(&steam, RECENT_USER, &self.library, &found, &self.options).unwrap()
     }
 
-    /// Stands in for the real writer, which comes in stage 2.
+    /// Stands in for the real writer, which has its own tests.
     fn apply(&mut self) -> Plan {
         let plan = self.plan();
         fs::write(self.fake.shortcuts(RECENT_USER), &plan.shortcuts.after).unwrap();
@@ -358,4 +358,120 @@ fn the_library_file_survives_a_round_trip_and_refuses_damage() {
     fs::write(&path, "{ nope").unwrap();
     assert!(Library::load(&path).is_err());
     assert_eq!(Library::load(&w.games.join("none.json")).unwrap(), Library::default());
+}
+
+// ---- the user's choices for one game, and what the window shows
+
+fn status(plan: &Plan, title: &str) -> Status {
+    plan.games.iter().find(|g| g.title == title).unwrap_or_else(|| panic!("{title}: {:#?}", plan.games)).status.clone()
+}
+
+#[test]
+fn choices_for_a_new_game_are_used_and_remembered() {
+    let mut w = World::new();
+    let other = w.games.join(FFR).join("FFRS/Binaries/Win64/FFRS-Win64-Shipping.exe");
+    let choice = Choice {
+        title: Some("FF Res".into()),
+        exe: Some(other.clone()),
+        tool: Some("GE-Proton10-1".into()),
+        include: None,
+    };
+    w.options.choices.insert(w.games.join(FFR), choice);
+    let plan = w.apply();
+    assert!(matches!(&plan.changes[..], [Change::Add { title, exe, tool, .. }]
+        if title == "FF Res" && *exe == format!("\"{}\"", other.display()) && tool == "GE-Proton10-1"));
+    assert_eq!(w.plan().changes, vec![]);
+    // Without the list of choices, the library still knows them.
+    w.options.choices.clear();
+    assert_eq!(w.plan().changes, vec![]);
+}
+
+#[test]
+fn choices_for_a_game_in_steam_change_it_and_keep_its_id() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    let choice = Choice { title: Some("Resonance".into()), tool: Some("GE-Proton10-1".into()), ..Choice::default() };
+    w.options.choices.insert(w.games.join(FFR), choice);
+    let plan = w.apply();
+    assert_eq!(plan.changes.len(), 2, "{:#?}", plan.changes);
+    assert_eq!(w.named("Resonance")[0].app_id, id);
+    let map = compat::tools(&fs::read(w.fake.config()).unwrap()).unwrap();
+    assert_eq!(map[&id.to_string()], "GE-Proton10-1");
+}
+
+#[test]
+fn a_game_can_be_left_out_or_included_against_the_odds() {
+    let mut w = World::new();
+    write(w.games.join("Two Doors/north.exe"), FakeExe::gui().build()).unwrap();
+    write(w.games.join("Two Doors/south.exe"), FakeExe::gui().build()).unwrap();
+    let plan = w.plan();
+    assert_eq!(status(&plan, FFR), Status::New);
+    assert!(matches!(status(&plan, "Two Doors"), Status::Unsure(_)));
+    assert_eq!(plan.changes.len(), 1);
+    let include = |yes| Choice { include: Some(yes), ..Choice::default() };
+    w.options.choices.insert(w.games.join(FFR), include(false));
+    w.options.choices.insert(w.games.join("Two Doors"), include(true));
+    let plan = w.plan();
+    assert_eq!(status(&plan, FFR), Status::LeftOut);
+    assert!(matches!(&plan.changes[..], [Change::Add { title, .. }] if title == "Two Doors"), "{:#?}", plan.changes);
+}
+
+#[test]
+fn a_game_removed_in_steam_can_be_included_again() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    assert_eq!(status(&w.plan(), FFR), Status::InSteam(id));
+    let mut list = Shortcuts::parse(&fs::read(w.fake.shortcuts(RECENT_USER)).unwrap()).unwrap();
+    list.remove(id);
+    fs::write(w.fake.shortcuts(RECENT_USER), list.to_bytes()).unwrap();
+    assert_eq!(status(&w.plan(), FFR), Status::Removed);
+    assert_eq!(w.plan().changes, vec![]);
+    w.options.choices.insert(w.games.join(FFR), Choice { include: Some(true), ..Choice::default() });
+    assert!(matches!(&w.plan().changes[..], [Change::Add { app_id, .. }] if *app_id == id));
+}
+
+#[test]
+fn a_shortcut_made_by_hand_is_taken_over_only_when_included() {
+    let mut w = World::new();
+    let exe = format!("\"{}\"", w.games.join(FFR).join("FFRS.exe").display());
+    let entry = ForeignShortcut { app_id: 0x9999_0001, name: "Mine".into(), exe, ..Default::default() };
+    fs::write(w.fake.shortcuts(RECENT_USER), kit::shortcuts_file(&[entry])).unwrap();
+    let plan = w.plan();
+    assert!(plan.changes.is_empty());
+    assert_eq!(plan.games[0].status, Status::ByHand(0x9999_0001));
+    w.options.choices.insert(w.games.join(FFR), Choice { include: Some(true), ..Choice::default() });
+    assert!(matches!(&w.plan().changes[0], Change::TakeOver { app_id: 0x9999_0001, .. }));
+}
+
+#[test]
+fn games_that_are_not_ready_say_why() {
+    let w = World::new();
+    write(w.games.join("Star Harbour/world.pak.filepart"), "x").unwrap();
+    write(w.games.join("Bad $(x)/play.exe"), FakeExe::gui().build()).unwrap();
+    let plan = w.plan();
+    assert!(matches!(status(&plan, "Star Harbour"), Status::NotReady(why) if why.contains("copying")));
+    assert!(plan.games.iter().any(|g| matches!(&g.status, Status::NotReady(why) if why.contains("rename"))));
+}
+
+#[test]
+fn a_game_in_steam_can_be_taken_out_and_put_back_with_the_same_id() {
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    w.options.choices.insert(w.games.join(FFR), Choice { include: Some(false), ..Choice::default() });
+    let plan = w.apply();
+    assert!(matches!(&plan.changes[..], [Change::Remove { app_id, .. }] if *app_id == id), "{:#?}", plan.changes);
+    assert_eq!(w.named(FFR), vec![]);
+    let map = compat::tools(&fs::read(w.fake.config()).unwrap()).unwrap();
+    assert!(!map.contains_key(&id.to_string()));
+    let plan = w.plan();
+    assert_eq!((status(&plan, FFR), plan.changes.len()), (Status::LeftOut, 0));
+
+    w.options.choices.insert(w.games.join(FFR), Choice { include: Some(true), ..Choice::default() });
+    w.apply();
+    assert_eq!(w.named(FFR)[0].app_id, id);
+    let map = compat::tools(&fs::read(w.fake.config()).unwrap()).unwrap();
+    assert_eq!(map[&id.to_string()], "proton_experimental");
 }
