@@ -6,17 +6,18 @@ use machinecove_core::detect::Verdict;
 use machinecove_core::shortcuts::{Field, Shortcuts};
 use machinecove_engine::album::Album;
 use machinecove_engine::apply;
-use machinecove_engine::art::{self, Kind};
+use machinecove_engine::art::{self, Kind, Look, Match, Pick, picked};
 use machinecove_engine::control::{LinuxSteam, Mode};
-use machinecove_engine::cove::{self, Cove};
+use machinecove_engine::cove::{self, Cove, Dressed};
 use machinecove_engine::errand::{self, Errand};
 use machinecove_engine::here;
+use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, Plan, Status};
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
 use machinecove_engine::settings::Settings;
 use machinecove_engine::steam::{Steam, Tool};
-use machinecove_engine::web::Web;
+use machinecove_engine::web::{Download, Trouble, Web};
 use machinecove_engine::{Error, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,23 @@ pub enum Ask {
     Update,
     Install(u32),
     Keyboard,
+    /// Give the game in this folder other pictures.
+    Dress(PathBuf, Wear),
+    /// Take in the key from the user's text file.
+    TakeKey,
+    ForgetKey,
+}
+
+/// What the user picked for a game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wear {
+    Automatic,
+    Painted,
+    /// A picture at this address, or in this file.
+    Web(String),
+    File(PathBuf),
+    /// All pictures of this store game.
+    Store(Match),
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +66,17 @@ pub enum News {
     /// Something the user has to wait for, or nothing.
     Busy(Option<String>),
     Note {
+        title: String,
+        text: String,
+    },
+    /// What came of picking a picture. With the new choice for the game in this folder, unless it failed.
+    Dressed {
+        chosen: Option<Box<Settings>>,
+        text: String,
+    },
+    /// What came of looking for a key, or of forgetting it.
+    Key {
+        has_key: bool,
         title: String,
         text: String,
     },
@@ -75,6 +104,7 @@ pub struct Game {
     pub exe: Option<PathBuf>,
     pub programs: Vec<PathBuf>,
     pub tool: String,
+    pub look: Look,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +153,7 @@ pub struct View {
     pub undo: Vec<String>,
     pub gaming: bool,
     pub own_entry: bool,
+    pub has_key: bool,
 }
 
 pub struct Session {
@@ -136,6 +167,7 @@ impl Session {
         let mut core = Core {
             settings: Settings::load(&here::settings_file(&data))?,
             album: Album::new(&data, &here::cache_folder()?),
+            ring: Keyring::new(&data, &here::home()?),
             data,
             steam: None,
             scans: Vec::new(),
@@ -170,6 +202,7 @@ struct Core {
     data: PathBuf,
     settings: Settings,
     album: Album,
+    ring: Keyring,
     steam: Option<Steam>,
     scans: Vec<ScanResult>,
 }
@@ -190,6 +223,17 @@ impl Core {
             Ask::Do(errand) => return self.run(&errand, news),
             Ask::Update => return update(news),
             Ask::Install(id) => return here::open_in_steam(&format!("steam://install/{id}")),
+            Ask::Dress(place, wear) => return self.dress(&place, &wear, news),
+            Ask::TakeKey => {
+                self.take_key(news);
+                return Ok(());
+            }
+            Ask::ForgetKey => {
+                self.ring.forget()?;
+                let text = "Covers you already picked stay.".into();
+                news(News::Key { has_key: false, title: "The key is gone".into(), text });
+                return Ok(());
+            }
             Ask::Keyboard => return here::open_in_steam("steam://open/keyboard"),
         }
         news(News::View(Box::new(self.view()?)));
@@ -244,7 +288,7 @@ impl Core {
             let shortcuts = Shortcuts::parse(&list).map(|s| s.list()).unwrap_or_default();
             Ok(View {
                 settings: core.settings.clone(),
-                entries: entries(&plan, &shortcuts, cove.steam, &tools),
+                entries: entries(&plan, &shortcuts, cove.steam, &tools, &core.settings),
                 users: cove.steam.users()?.into_iter().map(|u| (u.id, u.name)).collect(),
                 user: cove.user,
                 changes: in_words(&plan.changes, &tools),
@@ -262,9 +306,92 @@ impl Core {
                 unread: core.scans.iter().filter_map(|s| s.problem.clone()).collect(),
                 undo: apply::last_apply(cove.steam, &cove.backups()).map(|b| b.details.summary).unwrap_or_default(),
                 gaming: cove.control.state()?.mode == Mode::Gaming,
+                has_key: core.ring.key().is_some(),
                 own_entry: shortcuts.iter().any(|s| s.exe == program),
             })
         })
+    }
+
+    /// Fetches and checks the picture first, so that a failure leaves everything as it was.
+    fn dress(&mut self, place: &Path, wear: &Wear, news: &dyn Fn(News)) -> Result<()> {
+        let before = self.settings.clone();
+        let result = self.dressed(place, wear);
+        news(News::Busy(None));
+        match result {
+            Ok(text) => {
+                self.album.clear_shelf(self.settings.choices.values().map(|c| &c.look));
+                news(News::Dressed { chosen: Some(Box::new(self.settings.clone())), text });
+                news(News::View(Box::new(self.view()?)));
+            }
+            Err(e) => {
+                if self.settings != before {
+                    self.settings = before;
+                    self.settings.save(&here::settings_file(&self.data))?;
+                }
+                news(News::Dressed { chosen: None, text: e.to_string() });
+            }
+        }
+        Ok(())
+    }
+
+    fn dressed(&mut self, place: &Path, wear: &Wear) -> Result<String> {
+        let shelf = self.album.shelf();
+        let cover = match wear {
+            Wear::Automatic | Wear::Store(_) => Pick::Automatic,
+            Wear::Painted => Pick::Painted,
+            Wear::File(path) => Pick::Picked(shelf.keep(&picked::from_file(path)?)?),
+            Wear::Web(url) => {
+                let bytes = Web::brief().get(url, picked::LARGEST);
+                let bytes =
+                    bytes.map_err(|_| Error::new("The picture could not be fetched. Try again in a moment."))?;
+                Pick::Picked(shelf.keep(&bytes.ok_or_else(|| Error::new("This picture is no longer there."))?)?)
+            }
+        };
+        let look = &mut self.settings.choices.entry(place.to_path_buf()).or_default().look;
+        look.cover = Some(cover);
+        if let Wear::Store(game) = wear {
+            look.store = Some(*game);
+        }
+        if let Wear::File(path) = wear {
+            self.settings.picture_folder = path.parent().map(Path::to_path_buf);
+        }
+        self.settings.save(&here::settings_file(&self.data))?;
+        self.with_cove(|core, cove| {
+            let plan = cove.preview(&core.scans, &core.settings.options())?;
+            Ok(match cove.dress(&plan, place)? {
+                Dressed::NotYet => "It goes along when you add the game to Steam.".into(),
+                Dressed::Theirs => {
+                    return Err(Error::new("You set this cover in Steam, so it stays. Clear it in Steam first."));
+                }
+                Dressed::Done { shown, offline } => {
+                    let first = if shown { "Steam shows it now." } else { "Steam shows it after its next start." };
+                    let rest = if offline { " Other pictures of this game follow once there is internet." } else { "" };
+                    format!("{first}{rest}")
+                }
+            })
+        })
+    }
+
+    fn take_key(&self, news: &dyn Fn(News)) {
+        news(News::Busy(Some("Trying the key".into())));
+        let result = self.ring.adopt(&Web::brief());
+        news(News::Busy(None));
+        let (title, text) = match result {
+            Ok(Adopted::Yes) => (
+                "The key works",
+                format!("MachineCove keeps it where only you can read it, and deleted {}.", key::FILE),
+            ),
+            Ok(Adopted::NoFile) => ("No file found", format!("There is no {} in your home folder yet.", key::FILE)),
+            Ok(Adopted::NotAKey) => {
+                ("That is not a key", format!("{} should hold the key and nothing else.", key::FILE))
+            }
+            Err(Trouble::Refused) => (
+                "The key does not work",
+                format!("SteamGridDB did not accept the key in {}. Copy it again.", key::FILE),
+            ),
+            Err(_) => ("Not now", "SteamGridDB cannot be reached. The file stays, so try again later.".to_string()),
+        };
+        news(News::Key { has_key: self.ring.key().is_some(), title: title.into(), text });
     }
 
     fn run(&mut self, errand: &Errand, news: &dyn Fn(News)) -> Result<()> {
@@ -327,8 +454,13 @@ fn entries(
     shortcuts: &[machinecove_core::shortcuts::Shortcut],
     steam: &Steam,
     tools: &[Tool],
+    settings: &Settings,
 ) -> Vec<Entry> {
-    let in_steam = |id| art::in_steam(steam, plan.user, id, Kind::Cover);
+    let in_steam = |id| {
+        let file = art::in_steam(steam, plan.user, id, Kind::Cover)?;
+        let written = file.metadata().and_then(|m| m.modified()).ok();
+        Some(Source::File(file, written))
+    };
     let mut ids = BTreeSet::new();
     let mut all: Vec<Entry> = plan
         .games
@@ -351,11 +483,13 @@ fn entries(
                 Status::InSteam(_) => (State::Managed, format!("Starts {file} with {tool}")),
                 Status::ByHand(_) => (State::Theirs, "You added this one to Steam yourself".into()),
             };
+            let look = settings.choices.get(&g.place).map(|c| c.look.clone()).unwrap_or_default();
+            let later = || Source::Game { title: g.title.clone(), look: look.clone() };
             Entry {
                 key: g.place.to_string_lossy().into_owned(),
                 title: g.title.clone(),
                 about,
-                source: id.and_then(in_steam).map_or_else(|| Source::Store(g.title.clone()), Source::File),
+                source: id.and_then(in_steam).unwrap_or_else(later),
                 state,
                 ticked: g.included,
                 game: Some(Game {
@@ -363,6 +497,7 @@ fn entries(
                     exe: g.exe.clone(),
                     programs: g.programs.clone(),
                     tool: g.tool.clone(),
+                    look,
                 }),
             }
         })
@@ -371,7 +506,7 @@ fn entries(
         key: format!("steam:{}", s.app_id),
         title: s.name.clone(),
         about: "You added this one to Steam yourself".into(),
-        source: in_steam(s.app_id).map_or(Source::None, Source::File),
+        source: in_steam(s.app_id).unwrap_or(Source::None),
         state: State::Theirs,
         ticked: true,
         game: None,

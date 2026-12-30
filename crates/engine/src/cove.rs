@@ -115,13 +115,17 @@ impl Cove<'_> {
         let before: Vec<Kind> = Kind::ALL.into_iter().filter(there).collect();
         let sets = self.album.gather(self.steam, self.user, &[titled(game, plan)], self.web, &|| {});
         self.album.place(self.steam, self.user, &sets)?;
-        let kinds: Vec<Kind> = sets.iter().flat_map(|s| s.kinds()).copied().collect();
+        // The cover in any case: Steam may not have noticed it the last time.
+        let mut kinds: Vec<Kind> = sets.iter().flat_map(|s| s.kinds()).copied().collect();
+        if !kinds.contains(&Kind::Cover) {
+            kinds.push(Kind::Cover);
+        }
         // Steam takes new pictures while it runs, but goes on showing one that is gone.
         let gone = before.iter().any(|kind| !there(kind));
         // Under the name Steam knows, which may be about to change.
         let pictures = self.pictures(game.app_id, &shortcut.name, &kinds);
         let running = self.control.state().is_ok_and(|s| s.steam_running);
-        let taken = pictures.is_empty() || running && self.control.show(&pictures).is_ok();
+        let taken = running && !pictures.is_empty() && self.control.show(&pictures).is_ok();
         Ok(Dressed::Done { shown: taken && !gone, offline: sets.iter().any(Set::is_offline) })
     }
 

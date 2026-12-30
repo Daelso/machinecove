@@ -1,6 +1,7 @@
 //! The pages of the side panel: what each one lists, and what choosing a row does. No drawing here.
 
 use crate::session::{Entry, State, View, name, tool_name};
+use machinecove_engine::art::{Look, Match, Pick};
 use machinecove_engine::errand::Errand;
 use machinecove_engine::plan::Choice;
 use machinecove_engine::settings::Settings;
@@ -22,6 +23,16 @@ pub enum Page {
     Confirm,
     Undo,
     AddSelf,
+    /// Pictures to choose from for a game. These are drawn by the picker, not as rows.
+    Cover(String),
+    /// The pictures in a folder. `None` lists the places to start from.
+    CoverFiles(String, Option<PathBuf>),
+    /// Games in the store, found by this name or by the game's title.
+    CoverGame(String, Option<String>),
+    /// SteamGridDB's covers for one of its games, with its number and name.
+    CoverGrids(String, u32, String),
+    CoverSearch(String),
+    Key,
     Note {
         title: String,
         text: String,
@@ -42,6 +53,10 @@ pub enum Act {
     Install(u32),
     /// Type a new title for this game.
     Type(String),
+    /// Type a name to find this game by.
+    Search(String),
+    TakeKey,
+    ForgetKey,
     Quit,
     /// Only there to be read.
     Nothing,
@@ -108,10 +123,51 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
             text: format!("It appears with your non-Steam games. {}", what_happens(view)),
             rows: vec![Row::new("Go ahead", "", Act::Do(Errand::AddSelf)), Row::new("Not now", "", Act::Back)],
         },
+        Page::Cover(key) | Page::CoverFiles(key, _) | Page::CoverGame(key, _) | Page::CoverGrids(key, ..) => {
+            find(key)?.game.as_ref()?;
+            Sheet { title: String::new(), text: String::new(), rows: vec![] }
+        }
+        Page::CoverSearch(key) => Sheet {
+            title: "Search another name".into(),
+            text: format!("For {}", find(key)?.title),
+            rows: vec![Row::new("Type a name", "", Act::Search(key.clone()))],
+        },
+        Page::Key => key_page(view),
         Page::Note { title, text } => {
             Sheet { title: title.clone(), text: text.clone(), rows: vec![Row::new("OK", "", Act::Back)] }
         }
     })
+}
+
+fn key_page(view: &View) -> Sheet {
+    let file = machinecove_engine::key::FILE;
+    let (text, first) = if view.has_key {
+        (format!("Your key is in use. For another one, copy a new {file} to your home folder."), "Look for a new one")
+    } else {
+        let home = machinecove_engine::here::home().map(|h| h.display().to_string()).unwrap_or_default();
+        let steps = format!(
+            "1. On your PC, sign in to steamgriddb.com and copy your API key from Preferences, API.\n\
+             2. Paste it into a new text file called {file}.\n\
+             3. Copy that file to {home}, for example with WinSCP."
+        );
+        (steps, "Look for the file")
+    };
+    let mut rows = vec![Row::new(first, format!("{file} in your home folder"), Act::TakeKey)];
+    if view.has_key {
+        rows.push(Row::new("Forget the key", "Covers you picked stay", Act::ForgetKey));
+    }
+    rows.push(Row::new("Back", "", Act::Back));
+    Sheet { title: "SteamGridDB key".into(), text, rows }
+}
+
+/// Where a game's cover comes from, in a few words.
+fn cover_from(look: &Look) -> &'static str {
+    match (&look.cover, look.store) {
+        (Some(Pick::Picked(_)), _) => "Your pick",
+        (Some(Pick::Painted), _) | (_, Some(Match::Nothing)) => "Painted",
+        (_, Some(Match::App(_))) => "From the store game you chose",
+        _ => "Automatic",
+    }
 }
 
 fn save(settings: &Settings, back: usize, change: impl FnOnce(&mut Settings)) -> Act {
@@ -154,6 +210,8 @@ fn main_menu(view: &View) -> Sheet {
             save(&view.settings, 0, |s| s.remove_missing = !on),
         ));
     }
+    let key = if view.has_key { "In use" } else { "For more covers" };
+    rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
     if !view.undo.is_empty() {
         rows.push(Row::new("Take back the last change", listed(&view.undo), Act::Open(Page::Undo)));
     }
@@ -188,6 +246,7 @@ fn game(entry: &Entry, view: &View) -> Sheet {
         return sheet;
     }
     sheet.rows.push(Row::new("Title", &entry.title, Act::Open(Page::Rename(key()))));
+    sheet.rows.push(Row::new("Cover", cover_from(&game.look), Act::Open(Page::Cover(key()))));
     let exe = game.exe.as_deref().map(name).unwrap_or_default();
     sheet.rows.push(Row::new("Program", exe, Act::Open(Page::Program(key()))));
     sheet.rows.push(Row::new("Proton", tool_name(&view.tools, &game.tool), Act::Open(Page::Proton(Some(key())))));
@@ -309,7 +368,7 @@ fn browse(at: Option<&Path>, settings: &Settings) -> Sheet {
 }
 
 /// Downloads, the home folder, and any SD card or drive.
-fn starting_places() -> Vec<PathBuf> {
+pub fn starting_places() -> Vec<PathBuf> {
     let mut places = Vec::new();
     if let Ok(home) = machinecove_engine::here::home() {
         places.extend([home.join("Downloads"), home.join("Games"), home].into_iter().filter(|p| p.is_dir()));
@@ -400,6 +459,7 @@ mod tests {
             exe: Some("/games/Ox/bin/ox64.exe".into()),
             programs: vec!["/games/Ox/bin/ox64.exe".into(), "/games/Ox/config.exe".into()],
             tool: "proton_experimental".into(),
+            look: Look::default(),
         };
         let (key, title) = ("/games/Ox".to_string(), "Ox".to_string());
         Entry { key, title, about: String::new(), source: Source::None, state, ticked, game: Some(game) }
@@ -450,6 +510,8 @@ mod tests {
                     Page::Confirm,
                     Page::Undo,
                     Page::AddSelf,
+                    Page::CoverSearch(key.clone()),
+                    Page::Key,
                     Page::Note { title: "a".into(), text: "b".into() },
                 ] {
                     assert!(!sheet(&page, &v).unwrap().rows.is_empty(), "{page:?}");
@@ -464,10 +526,37 @@ mod tests {
     fn a_managed_game_can_be_taken_out_and_kept_after_all() {
         let page = Page::Game("/games/Ox".into());
         let out = sheet(&page, &view(entry(State::Managed, true))).unwrap();
-        assert_eq!(labels(&out), ["Title", "Program", "Proton", "Take out of Steam"]);
-        assert_eq!(saved(&out.rows[3]).0.choices[Path::new("/games/Ox")].include, Some(false));
+        assert_eq!(labels(&out), ["Title", "Cover", "Program", "Proton", "Take out of Steam"]);
+        assert_eq!(saved(&out.rows[4]).0.choices[Path::new("/games/Ox")].include, Some(false));
         let keep = sheet(&page, &view(entry(State::Managed, false))).unwrap();
-        assert_eq!(saved(&keep.rows[3]).0.choices[Path::new("/games/Ox")].include, Some(true));
+        assert_eq!(saved(&keep.rows[4]).0.choices[Path::new("/games/Ox")].include, Some(true));
+    }
+
+    #[test]
+    fn the_cover_row_says_where_the_cover_comes_from() {
+        for (look, words) in [
+            (Look::default(), "Automatic"),
+            (Look { cover: Some(Pick::Picked("a.jpg".into())), store: Some(Match::App(1)) }, "Your pick"),
+            (Look { cover: Some(Pick::Automatic), store: Some(Match::App(1)) }, "From the store game you chose"),
+            (Look { cover: None, store: Some(Match::Nothing) }, "Painted"),
+        ] {
+            let mut e = entry(State::Managed, true);
+            e.game.as_mut().unwrap().look = look;
+            let s = sheet(&Page::Game("/games/Ox".into()), &view(e)).unwrap();
+            assert_eq!(
+                (s.rows[1].detail.as_str(), &s.rows[1].act),
+                (words, &Act::Open(Page::Cover("/games/Ox".into())))
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_can_be_added_and_forgotten() {
+        let mut v = view(entry(State::Managed, true));
+        let s = sheet(&Page::Key, &v).unwrap();
+        assert!(s.text.contains("steamgriddb.txt") && labels(&s) == ["Look for the file", "Back"]);
+        v.has_key = true;
+        assert_eq!(labels(&sheet(&Page::Key, &v).unwrap()), ["Look for a new one", "Forget the key", "Back"]);
     }
 
     #[test]
@@ -475,6 +564,8 @@ mod tests {
         let theirs = Entry { game: None, ..entry(State::Theirs, true) };
         let s = sheet(&Page::Game("/games/Ox".into()), &view(theirs)).unwrap();
         assert_eq!(labels(&s), ["Back"]);
+        let theirs = Entry { game: None, ..entry(State::Theirs, true) };
+        assert_eq!(sheet(&Page::Cover("/games/Ox".into()), &view(theirs)), None);
     }
 
     #[test]

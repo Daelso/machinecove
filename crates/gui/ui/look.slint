@@ -67,3 +67,41 @@ export component Hint inherits HorizontalLayout {
         vertical-alignment: center;
     }
 }
+
+// A painted boat hull with the title where a boat carries its name, for a game without a picture.
+export component Hull inherits Rectangle {
+    in property <length> u;
+    in property <string> title;
+    in property <color> paint;
+    in property <color> band;
+    in property <color> ink;
+    // For a cover 172 units wide.
+    in property <float> size;
+    in property <float> scale: 1;
+    background: paint;
+    Rectangle {
+        y: parent.height * 0.8;
+        height: parent.height * 0.025;
+        background: root.ink;
+    }
+    Rectangle {
+        y: parent.height * 0.825;
+        height: parent.height * 0.175;
+        background: root.band;
+    }
+    Text {
+        x: 13 * u * scale;
+        y: 14 * u * scale;
+        width: parent.width - 26 * u * scale;
+        height: parent.height * 0.75;
+        text: root.title;
+        color: root.ink;
+        font-family: "Barlow Condensed";
+        font-weight: 700;
+        font-size: root.size * u * scale;
+        line-height-factor: 0.86;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: top;
+    }
+}

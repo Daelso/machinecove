@@ -1,0 +1,295 @@
+import { Cove, Tick, Hint, Hull } from "look.slint";
+
+export struct Pic {
+    label: string,
+    detail: string,
+    art: image,
+    has-art: bool,
+    // A plain button instead of a picture.
+    card: bool,
+    // A painted hull stands in until there is a picture, or for good.
+    painted: bool,
+    title: string,
+    paint: color,
+    band: color,
+    ink: color,
+    size: float,
+    chosen: bool,
+    // It could not be loaded.
+    broken: bool,
+    // Its label goes below it.
+    caption: bool,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    near: bool,
+}
+
+export struct Heading {
+    text: string,
+    note: string,
+    y: float,
+}
+
+component Card inherits Rectangle {
+    in property <length> u;
+    in property <Pic> pic;
+    background: Cove.air;
+    border-radius: 6 * u;
+    HorizontalLayout {
+        padding-left: 16 * u;
+        padding-right: 14 * u;
+        spacing: 10 * u;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            Text {
+                text: pic.label;
+                color: Cove.text;
+                font-weight: 600;
+                font-size: 22 * u;
+                overflow: elide;
+            }
+            if pic.detail != "": Text {
+                text: pic.detail;
+                color: Cove.quiet;
+                font-size: 18 * u;
+                overflow: elide;
+            }
+        }
+        if pic.chosen: VerticalLayout {
+            alignment: center;
+            Tick { u: root.u; on: true; }
+        }
+    }
+}
+
+component Print inherits Rectangle {
+    in property <length> u;
+    in property <Pic> pic;
+    clip: true;
+    background: Cove.water;
+    if pic.painted && !pic.has-art: Hull {
+        u: root.u;
+        scale: root.width / (172 * u);
+        title: pic.title;
+        paint: pic.paint;
+        band: pic.band;
+        ink: pic.ink;
+        size: pic.size;
+    }
+    if pic.broken: Text {
+        width: parent.width - 20 * u;
+        text: "Cannot be shown";
+        color: Cove.quiet;
+        font-size: 19 * u;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    if pic.has-art: Image {
+        width: parent.width;
+        height: parent.height;
+        source: pic.art;
+        image-fit: cover;
+    }
+    if pic.chosen: Tick {
+        x: parent.width - self.width - 6 * u;
+        y: parent.height - self.height - 6 * u;
+        u: root.u;
+        on: true;
+    }
+}
+
+// The wide panel with pictures to choose from.
+export component Picker inherits Rectangle {
+    in property <length> u;
+    in property <string> heading;
+    in property <string> message;
+    in property <[Pic]> pics;
+    in property <[Heading]> headings;
+    in property <int> at;
+    in property <float> scroll;
+    in property <float> content-height;
+    in property <image> large;
+    in property <bool> has-large;
+    in property <string> name;
+    in property <string> about;
+    in property <string> does;
+    in property <bool> keyboard;
+    in property <bool> still;
+    callback pointed(int);
+    callback wheel(float);
+
+    property <bool> any: root.pics.length > 0 && root.at < root.pics.length;
+    property <float> glide: root.scroll;
+    animate glide { duration: root.still ? 0ms : Cove.glide; easing: ease-out; }
+    background: Cove.deep;
+
+    TouchArea { }
+    Rectangle {
+        x: 0px;
+        width: 3 * u;
+        background: Cove.foam;
+    }
+    Text {
+        x: 40 * u;
+        y: 28 * u;
+        width: parent.width - 72 * u;
+        text: root.heading;
+        color: Cove.text;
+        font-family: "Barlow Condensed";
+        font-weight: 700;
+        font-size: 44 * u;
+        overflow: elide;
+    }
+    Text {
+        x: 40 * u;
+        y: 84 * u;
+        width: parent.width - 72 * u;
+        height: 56 * u;
+        text: root.message;
+        color: Cove.quiet;
+        font-size: 21 * u;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: top;
+    }
+
+    // The lit one, large.
+    if root.any && !root.pics[root.at].card: Rectangle {
+        x: 40 * u;
+        y: 159 * u;
+        width: 280 * u;
+        height: 420 * u;
+        Print {
+            u: root.u;
+            pic: {
+                art: root.large,
+                has-art: root.has-large,
+                painted: root.pics[root.at].painted,
+                broken: root.pics[root.at].broken && !root.has-large,
+                title: root.pics[root.at].title,
+                paint: root.pics[root.at].paint,
+                band: root.pics[root.at].band,
+                ink: root.pics[root.at].ink,
+                size: root.pics[root.at].size,
+            };
+        }
+    }
+    if root.any && !root.pics[root.at].card: VerticalLayout {
+        x: 40 * u;
+        y: 592 * u;
+        width: 280 * u;
+        height: root.height - self.y - 84 * u;
+        alignment: start;
+        spacing: 4 * u;
+        Text {
+            text: root.name;
+            color: Cove.text;
+            font-weight: 600;
+            font-size: 24 * u;
+            wrap: word-wrap;
+            max-height: 60 * u;
+            overflow: elide;
+        }
+        Text {
+            text: root.about;
+            color: Cove.quiet;
+            font-size: 19 * u;
+            wrap: word-wrap;
+            max-height: 50 * u;
+            overflow: elide;
+        }
+    }
+
+    view := Rectangle {
+        x: 347 * u;
+        y: 150 * u;
+        width: 670 * u;
+        height: root.height - 234 * u;
+        clip: true;
+        TouchArea {
+            scroll-event(event) => {
+                root.wheel(-event.delta-y / u);
+                accept
+            }
+        }
+        Rectangle {
+            x: 0px;
+            y: -root.glide * u;
+            width: parent.width;
+            height: root.content-height * u;
+            for h in root.headings: HorizontalLayout {
+                x: 9 * u;
+                y: h.y * u;
+                width: 652 * u;
+                height: 34 * u;
+                spacing: 14 * u;
+                Text {
+                    text: h.text;
+                    color: Cove.text;
+                    font-weight: 600;
+                    font-size: 23 * u;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: h.note;
+                    color: Cove.quiet;
+                    font-size: 20 * u;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+            for pic[i] in root.pics: Rectangle {
+                x: pic.x * u;
+                y: pic.y * u;
+                width: pic.width * u;
+                height: pic.height * u;
+                if pic.near && pic.card: Card { u: root.u; pic: pic; }
+                if pic.near && !pic.card: Print { u: root.u; pic: pic; }
+                if pic.near && !pic.card && pic.caption: Text {
+                    y: parent.height + 9 * u;
+                    width: parent.width;
+                    text: pic.label;
+                    color: Cove.quiet;
+                    font-size: 18 * u;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    clicked => { root.pointed(i); }
+                    scroll-event(event) => {
+                        root.wheel(-event.delta-y / u);
+                        accept
+                    }
+                }
+            }
+            if root.any: Rectangle {
+                property <float> fx: root.pics[root.at].x;
+                property <float> fy: root.pics[root.at].y;
+                animate fx, fy { duration: root.still ? 0ms : Cove.glide; easing: ease-out; }
+                x: (fx - 7) * u;
+                y: (fy - 7) * u;
+                width: (root.pics[root.at].width + 14) * u;
+                height: (root.pics[root.at].height + 14) * u;
+                border-width: 4 * u;
+                border-color: Cove.lamp;
+                border-radius: root.pics[root.at].card ? 10 * u : 0px;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        x: 40 * u;
+        y: parent.height - self.height;
+        height: 72 * u;
+        spacing: 26 * u;
+        alignment: start;
+        if root.does != "": Hint { u: root.u; pad: "A"; key: "Enter"; keyboard: root.keyboard; does: root.does; }
+        Hint { u: root.u; pad: "B"; key: "Esc"; keyboard: root.keyboard; does: "Back"; }
+    }
+}

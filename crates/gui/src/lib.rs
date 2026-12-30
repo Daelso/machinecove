@@ -1,16 +1,20 @@
 //! MachineCove's window: a grid of covers and a side panel, made for a controller and a couch.
 
 mod covers;
+mod finder;
 mod grid;
 mod menu;
 mod pad;
+mod picker;
 mod session;
 mod window;
 
 use clap::Args;
 use covers::Loader;
+use finder::Finder;
 use grid::Step;
-use machinecove_engine::art::Gallery;
+use machinecove_engine::album::Album;
+use machinecove_engine::key::Keyring;
 use machinecove_engine::{Error, Result, here};
 use pad::Action;
 use session::{Ask, Session};
@@ -37,7 +41,7 @@ pub struct Pose {
     /// Take a picture of the window and close
     #[arg(long, value_name = "FILE")]
     shot: Option<PathBuf>,
-    /// Buttons to press first, for a picture
+    /// Buttons to press first, for a picture or for measuring
     #[arg(long, value_delimiter = ',')]
     steps: Vec<String>,
     #[arg(long, value_parser = size)]
@@ -50,6 +54,18 @@ pub struct Pose {
 fn size(text: &str) -> std::result::Result<(u32, u32), String> {
     let (w, h) = text.split_once('x').ok_or("use 1280x800")?;
     Ok((w.parse().map_err(|_| "width?")?, h.parse().map_err(|_| "height?")?))
+}
+
+impl Pose {
+    /// When the asked button is pressed.
+    fn moment(&self, step: usize) -> Duration {
+        Duration::from_millis(1500 + 150 * step as u64)
+    }
+
+    /// When measuring begins: once the page to measure is open and filled.
+    fn ready(&self) -> Duration {
+        if self.steps.is_empty() { Duration::ZERO } else { self.moment(self.steps.len()) + Duration::from_secs(1) }
+    }
 }
 
 thread_local! {
@@ -103,9 +119,13 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     }
     let session = Session::start(|news| later(move |w| w.hear(news)))?;
     session.ask(Ask::Scan);
-    let gallery = Gallery::new(&here::cache_folder()?);
-    let loader = Loader::start(gallery, |request, picture| later(move |w| w.show_cover(&request, picture)));
-    WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(&app, session, loader)));
+    let data = here::data_folder()?;
+    let album = Album::new(&data, &here::cache_folder()?);
+    let loader = Loader::start(album.clone(), |request, picture| later(move |w| w.show_cover(&request, picture)));
+    let pictures = Loader::start(album.clone(), |request, picture| later(move |w| w.show_picture(&request, picture)));
+    let ring = Keyring::new(&data, &here::home()?);
+    let finder = Finder::start(album, ring, |ticket, found| later(move |w| w.found(ticket, found)));
+    WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(&app, session, loader, pictures, finder)));
     with_window(Window::layout);
     connect(&app);
 
@@ -140,8 +160,9 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
             }
         })?;
     }
+    let ready = Instant::now() + pose.ready();
     app.run()?;
-    report(started, &frames.borrow());
+    report(started, ready, &frames.borrow());
     Ok(())
 }
 
@@ -150,7 +171,7 @@ fn connect(app: &App) {
     let weak = app.as_weak();
     app.on_pressed(move |key| {
         // Escape goes back, and opens the menu where there is nothing to go back to.
-        let open = weak.upgrade().is_some_and(|a| a.get_sheet_open());
+        let open = weak.upgrade().is_some_and(|a| a.get_sheet_open() || a.get_picker_open());
         let key = if key == "escape" { if open { "back" } else { "menu" } } else { key.as_str() };
         let Some(action) = action(key) else { return false };
         if let Some(app) = weak.upgrade() {
@@ -161,6 +182,8 @@ fn connect(app: &App) {
     });
     app.on_pointed(|tile| with_window(|w| w.point_at_tile(tile.max(0) as usize)));
     app.on_wheel(|by| with_window(|w| w.wheel(by)));
+    app.on_pic_pointed(|item| later(move |w| w.point_at_picture(item.max(0) as usize)));
+    app.on_pic_wheel(|by| later(move |w| w.wheel_pictures(by)));
     app.on_add(|| with_window(|w| w.act(Action::Add)));
     app.on_menu(|| with_window(|w| w.act(Action::Menu)));
     app.on_back(|| with_window(|w| w.act(Action::Back)));
@@ -175,11 +198,10 @@ fn connect(app: &App) {
 
 /// Presses the asked buttons, takes a picture and closes.
 fn picture(app: &App, pose: &Pose) -> Option<Timer> {
-    let path = pose.shot.clone()?;
     for (i, step) in pose.steps.iter().filter_map(|s| action(s)).enumerate() {
-        let when = Duration::from_millis(1500 + 150 * i as u64);
-        Timer::single_shot(when, move || with_window(|w| w.act(step)));
+        Timer::single_shot(pose.moment(i), move || with_window(|w| w.act(step)));
     }
+    let path = pose.shot.clone()?;
     let (timer, weak) = (Timer::default(), app.as_weak());
     timer.start(TimerMode::SingleShot, Duration::from_millis(6000), move || {
         if let Some(shot) = weak.upgrade().and_then(|app| app.window().take_snapshot().ok()) {
@@ -192,24 +214,30 @@ fn picture(app: &App, pose: &Pose) -> Option<Timer> {
 }
 
 fn travel(pose: &Pose) -> Option<Timer> {
-    let (seconds, begin, timer) = (pose.measure?, Instant::now(), Timer::default());
+    let (seconds, begin, timer) = (pose.measure?, Instant::now() + pose.ready(), Timer::default());
+    // Turns before the end, where nothing moves. The pages are shorter than the games.
+    let far = if pose.steps.is_empty() { 60 } else { 20 };
     let mut steps = 0u32;
     timer.start(TimerMode::Repeated, Duration::from_millis(60), move || {
+        if Instant::now() < begin {
+            return;
+        }
         if begin.elapsed() > Duration::from_secs(seconds) {
             let _ = slint::quit_event_loop();
         }
         steps += 1;
-        let step = if (steps / 60).is_multiple_of(2) { Step::Down } else { Step::Up };
+        let step = if (steps / far).is_multiple_of(2) { Step::Down } else { Step::Up };
         with_window(|w| w.act(Action::Move(step)));
     });
     Some(timer)
 }
 
-fn report(started: Instant, frames: &[Instant]) {
+fn report(started: Instant, ready: Instant, frames: &[Instant]) {
     let Some(first) = frames.first() else { return };
     let mut gaps: Vec<f32> = frames
         .iter()
         .zip(frames.iter().skip(1))
+        .filter(|(a, _)| **a >= ready)
         .map(|(a, b)| (*b - *a).as_secs_f32() * 1000.0)
         .filter(|ms| *ms < 1000.0)
         .collect();

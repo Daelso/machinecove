@@ -1,10 +1,11 @@
 import "../fonts/Barlow-Medium.ttf";
 import "../fonts/Barlow-SemiBold.ttf";
 import "../../engine/fonts/BarlowCondensed-Bold.ttf";
-import { Cove, Tick, Hint } from "look.slint";
+import { Cove, Tick, Hint, Hull } from "look.slint";
+import { Picker, Pic, Heading } from "picker.slint";
 import { Sheet, Row } from "sheet.slint";
 
-export { Row }
+export { Row, Pic, Heading }
 
 export struct Tile {
     title: string,
@@ -30,33 +31,13 @@ component Cover inherits Rectangle {
     // Nothing behind a picture, or its edges would show the paint.
     background: tile.near && tile.has-art ? transparent : tile.paint;
 
-    if tile.near && !tile.has-art: Rectangle {
-        // The painted waterline of a hull, with the title where a boat carries its name.
-        Rectangle {
-            y: parent.height * 0.8;
-            height: parent.height * 0.025;
-            background: tile.ink;
-        }
-        Rectangle {
-            y: parent.height * 0.825;
-            height: parent.height * 0.175;
-            background: tile.band;
-        }
-        Text {
-            x: 13 * u;
-            y: 14 * u;
-            width: parent.width - 26 * u;
-            height: parent.height * 0.75;
-            text: tile.title;
-            color: tile.ink;
-            font-family: "Barlow Condensed";
-            font-weight: 700;
-            font-size: tile.size * u;
-            line-height-factor: 0.86;
-            wrap: word-wrap;
-            overflow: elide;
-            vertical-alignment: top;
-        }
+    if tile.near && !tile.has-art: Hull {
+        u: root.u;
+        title: tile.title;
+        paint: tile.paint;
+        band: tile.band;
+        ink: tile.ink;
+        size: tile.size;
     }
     if tile.near && tile.has-art: Image {
         width: parent.width;
@@ -106,6 +87,21 @@ export component App inherits Window {
     in property <[Row]> rows;
     in property <int> row-at;
     in property <bool> typing;
+    in property <string> typing-help;
+    in property <string> typing-does;
+    in property <bool> picker-open;
+    in property <string> picker-title;
+    in property <string> picker-text;
+    in property <[Pic]> pics;
+    in property <[Heading]> headings;
+    in property <int> pic-at;
+    in property <float> picker-scroll;
+    in property <float> picker-height;
+    in property <image> large;
+    in-out property <bool> has-large;
+    in property <string> pic-name;
+    in property <string> pic-about;
+    in property <string> pic-does;
     in property <bool> keyboard;
     in property <bool> still: true;
 
@@ -130,6 +126,8 @@ export component App inherits Window {
     callback typed(string);
     callback back();
     callback menu();
+    callback pic-pointed(int);
+    callback pic-wheel(float);
 
     public function start-typing(text: string) { sheet.start-typing(text); }
     public function typed-text() -> string { return sheet.typed-text(); }
@@ -330,9 +328,34 @@ export component App inherits Window {
 
     // Everything behind the panel steps back.
     Rectangle {
-        visible: root.sheet-open;
+        visible: root.sheet-open || root.picker-open;
         background: Cove.deep.with-alpha(0.62);
         TouchArea { clicked => { root.back(); } }
+    }
+    Picker {
+        property <float> out: root.picker-open ? 0 : 1;
+        animate out { duration: root.still ? 0ms : 180ms; easing: ease-out; }
+        visible: out < 0.99;
+        width: 1040 * u;
+        x: root.width - self.width * (1 - out);
+        height: root.height;
+        u: root.u;
+        heading: root.picker-title;
+        message: root.picker-text;
+        pics: root.pics;
+        headings: root.headings;
+        at: root.pic-at;
+        scroll: root.picker-scroll;
+        content-height: root.picker-height;
+        large: root.large;
+        has-large: root.has-large;
+        name: root.pic-name;
+        about: root.pic-about;
+        does: root.pic-does;
+        still: root.still;
+        keyboard: root.keyboard;
+        pointed(i) => { root.pic-pointed(i); }
+        wheel(by) => { root.pic-wheel(by); }
     }
     sheet := Sheet {
         property <float> out: root.sheet-open ? 0 : 1;
@@ -349,6 +372,8 @@ export component App inherits Window {
         still: root.still;
         keyboard: root.keyboard;
         typing: root.typing;
+        typing-help: root.typing-help;
+        typing-does: root.typing-does;
         busy: root.busy;
         chosen(i) => { root.row-chosen(i); }
         pointed(i) => { root.row-pointed(i); }

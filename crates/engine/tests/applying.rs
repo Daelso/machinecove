@@ -514,6 +514,9 @@ fn a_new_cover_needs_no_restart_and_undo_takes_it_away() {
             let done = Dressed::Done { shown: listens && running, offline: true };
             assert_eq!(cove.dress(&plan, &place).unwrap(), done);
             assert!(!covers().contains(&picked));
+            // The same again changes no file, and Steam may still not have noticed the first time.
+            let Dressed::Done { shown, .. } = cove.dress(&plan, &place).unwrap() else { panic!() };
+            assert_eq!(shown, listens && running);
             assert!(steam.log.borrow().iter().all(|l| *l == "show"), "Steam must not be closed");
         });
 

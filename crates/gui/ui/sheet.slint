@@ -35,6 +35,8 @@ export component Sheet inherits Rectangle {
     in property <bool> still;
     in property <bool> keyboard;
     in property <bool> typing;
+    in property <string> typing-help;
+    in property <string> typing-does;
     in property <bool> busy;
     callback chosen(int);
     callback pointed(int);
@@ -116,7 +118,7 @@ export component Sheet inherits Rectangle {
             }
         }
         if root.typing: Text {
-            text: "Steam button + X opens the keyboard. Enter keeps the title.";
+            text: "Steam button + X opens the keyboard. " + root.typing-help;
             color: Cove.quiet;
             font-size: 19 * u;
             wrap: word-wrap;
@@ -189,7 +191,7 @@ export component Sheet inherits Rectangle {
             height: 72 * u;
             spacing: 26 * u;
             alignment: start;
-            if !root.busy: Hint { u: root.u; pad: "A"; key: "Enter"; keyboard: root.keyboard; does: root.typing ? "Keep" : "Choose"; }
+            if !root.busy: Hint { u: root.u; pad: "A"; key: "Enter"; keyboard: root.keyboard; does: root.typing ? root.typing-does : "Choose"; }
             if !root.busy: Hint { u: root.u; pad: "B"; key: "Esc"; keyboard: root.keyboard; does: "Back"; }
         }
     }

@@ -1,21 +1,41 @@
 //! What is on screen, and what each button does to it.
 
-use crate::covers::{Loader, Picture, Request};
+use crate::covers::{Loader, Picture, Request, Source, Target};
+use crate::finder::{Find, Finder, Found};
 use crate::grid::{Grid, Step};
 use crate::menu::{self, Act, Page, Sheet};
 use crate::pad::Action;
+use crate::picker::{About, Does, Picker};
 use crate::session::{Ask, Entry, News, Session, State, View};
-use crate::ui::{App, Row, Tile};
+use crate::ui::{App, Heading, Pic, Row, Tile};
 use machinecove_engine::art::painted;
 use machinecove_engine::settings::Settings;
-use slint::{Color, ComponentHandle, Image, Model, ModelRc, VecModel};
-use std::collections::HashSet;
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, Timer, VecModel};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How long the lamp rests on a picture before a larger version is worth fetching.
+const REST: Duration = Duration::from_millis(300);
+/// The large picture next to the choices, in units.
+const LARGE: (f32, f32) = (280.0, 420.0);
+
+/// What is typed, by the game it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Typing {
+    Title(String),
+    Search(String),
+}
 
 pub struct Window {
     app: slint::Weak<App>,
     session: Session,
     loader: Loader,
+    /// For the picture pages, so that they and the grid do not wait for each other.
+    picker_loader: Loader,
+    finder: Finder,
     view: View,
     /// Whether the first view has arrived.
     ready: bool,
@@ -33,19 +53,32 @@ pub struct Window {
     /// The open pages of the panel, each with its chosen row.
     pages: Vec<(Page, usize)>,
     sheet: Sheet,
-    typing: Option<String>,
+    typing: Option<Typing>,
     looking: bool,
     busy: Option<String>,
+    /// The open picture pages.
+    pickers: Vec<Picker>,
+    tickets: u64,
+    /// What is drawn of the picture page on top, and which of its pictures are on their way or there.
+    pics: Rc<VecModel<Pic>>,
+    drawn: u64,
+    pics_asked: HashMap<usize, Arc<AtomicBool>>,
+    /// The item shown large, and whether its large picture is still wanted.
+    large: Option<(usize, Arc<AtomicBool>)>,
 }
 
 impl Window {
-    pub fn new(app: &App, session: Session, loader: Loader) -> Self {
+    pub fn new(app: &App, session: Session, loader: Loader, picker_loader: Loader, finder: Finder) -> Self {
         let tiles = Rc::new(VecModel::default());
         app.set_tiles(ModelRc::from(tiles.clone()));
+        let pics = Rc::new(VecModel::default());
+        app.set_pics(ModelRc::from(pics.clone()));
         Self {
             app: app.as_weak(),
             session,
             loader,
+            picker_loader,
+            finder,
             view: View::default(),
             ready: false,
             entries: Vec::new(),
@@ -61,6 +94,12 @@ impl Window {
             typing: None,
             looking: false,
             busy: None,
+            pickers: Vec::new(),
+            tickets: 0,
+            pics,
+            drawn: 0,
+            pics_asked: HashMap::new(),
+            large: None,
         }
     }
 
@@ -82,7 +121,13 @@ impl Window {
             }
             return;
         }
-        if self.pages.is_empty() { self.act_on_grid(action) } else { self.act_on_sheet(action) }
+        if self.pages.is_empty() {
+            self.act_on_grid(action);
+        } else if self.has_pictures() {
+            self.act_on_pictures(action);
+        } else {
+            self.act_on_sheet(action);
+        }
     }
 
     fn act_on_grid(&mut self, action: Action) {
@@ -205,7 +250,18 @@ impl Window {
                 self.session.ask(Ask::Update);
             }
             Act::Install(id) => self.session.ask(Ask::Install(id)),
-            Act::Type(key) => self.start_typing(key),
+            Act::Type(key) => {
+                if let Some(title) = self.title_of(&key) {
+                    self.start_typing(Typing::Title(key), &title);
+                }
+            }
+            Act::Search(key) => {
+                if let Some(title) = self.title_of(&key) {
+                    self.start_typing(Typing::Search(key), &title);
+                }
+            }
+            Act::TakeKey => self.session.ask(Ask::TakeKey),
+            Act::ForgetKey => self.session.ask(Ask::ForgetKey),
             Act::Quit => {
                 let _ = slint::quit_event_loop();
             }
@@ -213,12 +269,15 @@ impl Window {
         }
     }
 
-    fn start_typing(&mut self, key: String) {
-        let Some(title) = self.entries.iter().find(|e| e.key == key).map(|e| e.title.clone()) else { return };
-        self.typing = Some(key);
+    fn title_of(&self, key: &str) -> Option<String> {
+        self.entries.iter().find(|e| e.key == key).map(|e| e.title.clone())
+    }
+
+    fn start_typing(&mut self, what: Typing, text: &str) {
+        self.typing = Some(what);
         self.show_sheet();
         if let Some(app) = self.app.upgrade() {
-            app.invoke_start_typing(title.into());
+            app.invoke_start_typing(text.into());
         }
         if machinecove_engine::here::started_by_steam() {
             self.session.ask(Ask::Keyboard);
@@ -235,12 +294,284 @@ impl Window {
     }
 
     pub fn typed(&mut self, text: &str) {
-        let Some(key) = self.typing.clone() else { return };
-        let entry = self.entries.iter().find(|e| e.key == key);
-        let settings = entry.and_then(|e| menu::renamed(e, &self.view.settings, text));
-        self.back(1);
-        if let Some(settings) = settings {
-            self.save(settings);
+        match self.typing.clone() {
+            Some(Typing::Title(key)) => {
+                let entry = self.entries.iter().find(|e| e.key == key);
+                let settings = entry.and_then(|e| menu::renamed(e, &self.view.settings, text));
+                self.back(1);
+                if let Some(settings) = settings {
+                    self.save(settings);
+                }
+            }
+            Some(Typing::Search(key)) => {
+                let term: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+                self.stop_typing();
+                self.pages.retain(|(p, _)| !matches!(p, Page::CoverSearch(_) | Page::CoverGame(..)));
+                self.open(Page::CoverGame(key, Some(term).filter(|t| !t.is_empty())));
+            }
+            None => {}
+        }
+    }
+
+    // ---- pictures to choose from
+
+    /// Whether the open page shows pictures instead of rows.
+    fn has_pictures(&self) -> bool {
+        self.busy.is_none() && self.pages.last().is_some_and(|(p, _)| Picker::is_picture_page(p))
+    }
+
+    fn picker(&mut self) -> Option<&mut Picker> {
+        let (page, _) = self.pages.last()?;
+        self.pickers.iter_mut().rfind(|p| p.page == *page)
+    }
+
+    fn act_on_pictures(&mut self, action: Action) {
+        match action {
+            Action::Move(step) => {
+                if let Some(picker) = self.picker() {
+                    picker.go(step);
+                }
+                self.draw_pictures();
+            }
+            Action::Choose => self.pick(),
+            Action::Back => self.back(1),
+            Action::Menu => self.back(usize::MAX),
+            Action::Add | Action::Options => {}
+        }
+    }
+
+    fn pick(&mut self) {
+        let Some(does) = self.picker().and_then(|p| p.lit()).map(|i| i.does.clone()) else { return };
+        match does {
+            Does::Back => self.back(1),
+            Does::Open(pages) => {
+                let search =
+                    pages.iter().find_map(|p| if let Page::CoverSearch(key) = p { Some(key.clone()) } else { None });
+                self.pages.extend(pages.into_iter().map(|p| (p, 0)));
+                self.show_sheet();
+                if let Some((key, title)) = search.and_then(|key| Some((key.clone(), self.title_of(&key)?))) {
+                    self.start_typing(Typing::Search(key), &title);
+                }
+            }
+            Does::Wear(wear) => {
+                let key = self.picker().map(|p| p.key().to_string()).unwrap_or_default();
+                let game = self.entries.iter().find(|e| e.key == key).and_then(|e| e.game.as_ref());
+                if let Some(place) = game.map(|g| g.place.clone()) {
+                    self.busy = Some("Getting the picture".into());
+                    self.show_sheet();
+                    self.session.ask(Ask::Dress(place, wear));
+                }
+            }
+        }
+    }
+
+    pub fn point_at_picture(&mut self, item: usize) {
+        if !self.has_pictures() {
+            return;
+        }
+        if self.picker().is_some_and(|p| p.at == item) {
+            self.pick();
+        } else {
+            if let Some(picker) = self.picker() {
+                picker.point(item);
+            }
+            self.draw_pictures();
+        }
+    }
+
+    pub fn wheel_pictures(&mut self, by: f32) {
+        if let Some(picker) = self.picker() {
+            picker.wheel(by);
+        }
+        self.draw_pictures();
+    }
+
+    pub fn found(&mut self, ticket: u64, found: Found) {
+        if matches!(found, Found::NewKey) {
+            self.view.has_key = true;
+        }
+        if let Some(picker) = self.pickers.iter_mut().find(|p| p.ticket == ticket) {
+            let before: Vec<_> = picker.items().cloned().collect();
+            let heard = picker.hear(ticket, found);
+            // Covers at the end leave the others as they are. Otherwise everything is drawn anew.
+            let longer = picker.items().zip(&before).filter(|(now, old)| now == old).count() == before.len();
+            if heard && !longer && self.drawn == ticket {
+                self.drawn = 0;
+            }
+        }
+        self.draw_pictures();
+    }
+
+    /// Opens the picker for a new picture page and forgets those of closed pages.
+    fn sync_pickers(&mut self) {
+        self.pickers.retain(|p| self.pages.iter().any(|(page, _)| *page == p.page));
+        let Some((page, _)) = self.pages.last().filter(|_| self.has_pictures()) else { return };
+        if self.pickers.iter().any(|p| p.page == *page) {
+            return;
+        }
+        let (Page::Cover(key) | Page::CoverFiles(key, _) | Page::CoverGame(key, _) | Page::CoverGrids(key, ..)) = page
+        else {
+            return;
+        };
+        let Some(entry) = self.entries.iter().find(|e| e.key == *key) else { return };
+        let look =
+            self.view.settings.choices.get(std::path::Path::new(key)).map(|c| c.look.clone()).unwrap_or_default();
+        let about = About {
+            key: key.clone(),
+            title: entry.title.clone(),
+            look,
+            now: entry.source.clone(),
+            last_folder: self.view.settings.picture_folder.clone().filter(|f| f.is_dir()),
+        };
+        let high = self.app.upgrade().map_or(800.0, |app| app.get_units_high());
+        self.tickets += 1;
+        let picker = Picker::new(page.clone(), about, self.tickets, high);
+        if let Some(question) = picker.question() {
+            self.finder.ask(self.tickets, question);
+        }
+        self.pickers.push(picker);
+    }
+
+    /// Lets go of every picture on the picture page.
+    fn drop_pictures(&mut self) {
+        for (_, wanted) in self.pics_asked.drain() {
+            wanted.store(false, Ordering::Relaxed);
+        }
+        if let Some((_, wanted)) = self.large.take() {
+            wanted.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn draw_pictures(&mut self) {
+        let Some(app) = self.app.upgrade() else { return };
+        app.set_picker_open(self.has_pictures());
+        let top = self.has_pictures().then(|| self.pages.last().map(|(p, _)| p.clone())).flatten();
+        let Some(at) = top.and_then(|page| self.pickers.iter().position(|p| p.page == page)) else {
+            self.drop_pictures();
+            self.drawn = 0;
+            return;
+        };
+        let Some(picker) = self.pickers.get_mut(at) else { return };
+        if let Some((which, page)) = picker.wants_more() {
+            self.finder.ask(picker.ticket, Find::Grids { which, page });
+        }
+        let ticket = picker.ticket;
+        if self.drawn != ticket {
+            self.drop_pictures();
+            self.drawn = ticket;
+            self.pics.set_vec(Vec::new());
+            app.set_large(Image::default());
+        }
+        let Some(picker) = self.pickers.get(at) else { return };
+        let scale = app.get_u() * app.window().scale_factor();
+        let pixels = |units: (f32, f32)| ((units.0 * scale).ceil() as u32, (units.1 * scale).ceil() as u32);
+        for (i, (item, place)) in picker.items().zip(picker.places()).enumerate() {
+            let before = self.pics.row_data(i);
+            let mut pic = before.clone().unwrap_or_else(|| picture_of(item));
+            pic.caption = picker.captioned(i);
+            (pic.x, pic.y, pic.width, pic.height) = place;
+            pic.near = picker.is_near(place);
+            if pic.near && item.art != Source::None && !self.pics_asked.contains_key(&i) {
+                let wanted = Arc::new(AtomicBool::new(true));
+                self.pics_asked.insert(i, wanted.clone());
+                let target = Target::Item(ticket, i);
+                self.picker_loader.ask(Request {
+                    target,
+                    source: item.art.clone(),
+                    size: pixels((place.2, place.3)),
+                    wanted,
+                });
+            } else if !pic.near
+                && let Some(wanted) = self.pics_asked.remove(&i)
+            {
+                wanted.store(false, Ordering::Relaxed);
+                (pic.art, pic.has_art) = (Image::default(), false);
+            }
+            match before {
+                None => self.pics.push(pic),
+                Some(before) if before != pic => self.pics.set_row_data(i, pic),
+                Some(_) => {}
+            }
+        }
+        let headings =
+            picker.headings().into_iter().map(|(text, note, y)| Heading { text: text.into(), note: note.into(), y });
+        app.set_headings(ModelRc::new(VecModel::from(headings.collect::<Vec<_>>())));
+        app.set_picker_title(picker.heading.as_str().into());
+        app.set_picker_text(picker.message.as_str().into());
+        app.set_picker_scroll(picker.scroll);
+        app.set_picker_height(picker.height());
+        app.set_pic_at(picker.at as i32);
+        let lit = picker.lit();
+        app.set_pic_name(lit.map_or("", |i| &i.label).into());
+        app.set_pic_about(lit.map_or("", |i| &i.detail).into());
+        app.set_pic_does(
+            match lit.map(|i| &i.does) {
+                Some(Does::Wear(_)) => "Use this",
+                Some(Does::Open(_)) => "Open",
+                Some(Does::Back) => "Keep",
+                None => "",
+            }
+            .into(),
+        );
+        self.enlarge(&app, at, pixels(LARGE));
+    }
+
+    /// Shows the lit picture large: at first as it is, and in full once the lamp rests on it.
+    fn enlarge(&mut self, app: &App, picker: usize, size: (u32, u32)) {
+        let Some(picker) = self.pickers.get(picker) else { return };
+        let (ticket, item) = (picker.ticket, picker.at);
+        if self.large.as_ref().is_some_and(|(i, _)| *i == item) {
+            return;
+        }
+        if let Some((_, wanted)) = self.large.take() {
+            wanted.store(false, Ordering::Relaxed);
+        }
+        let small = self.pics.row_data(item).filter(|p| p.has_art).map(|p| p.art);
+        app.set_has_large(small.is_some());
+        app.set_large(small.unwrap_or_default());
+        let Some(lit) = picker.lit() else { return };
+        let source = lit.large.clone().unwrap_or_else(|| lit.art.clone());
+        let wanted = Arc::new(AtomicBool::new(true));
+        self.large = Some((item, wanted.clone()));
+        if source != Source::None {
+            Timer::single_shot(REST, move || {
+                if wanted.load(Ordering::Relaxed) {
+                    let request = Request { target: Target::Large(ticket, item), source, size, wanted };
+                    crate::with_window(|w| w.picker_loader.ask(request));
+                }
+            });
+        }
+    }
+
+    pub fn show_picture(&mut self, request: &Request, picture: Option<Picture>) {
+        let Some(app) = self.app.upgrade().filter(|_| request.wanted.load(Ordering::Relaxed)) else { return };
+        let Some(picture) = picture else {
+            if let Target::Item(ticket, item) = request.target
+                && ticket == self.drawn
+                && let Some(pic) = self.pics.row_data(item)
+            {
+                // A painted cover stands in for a missing one.
+                self.pics.set_row_data(item, Pic { broken: !pic.painted, ..pic });
+            }
+            return;
+        };
+        match request.target {
+            Target::Item(ticket, item) if ticket == self.drawn => {
+                let Some(mut pic) = self.pics.row_data(item) else { return };
+                (pic.art, pic.has_art, pic.broken) = (Image::from_rgba8(picture), true, false);
+                if self.large.as_ref().is_some_and(|(i, _)| *i == item) && !app.get_has_large() {
+                    app.set_large(pic.art.clone());
+                    app.set_has_large(true);
+                }
+                self.pics.set_row_data(item, pic);
+            }
+            Target::Large(ticket, item)
+                if ticket == self.drawn && self.large.as_ref().is_some_and(|(i, _)| *i == item) =>
+            {
+                app.set_large(Image::from_rgba8(picture));
+                app.set_has_large(true);
+            }
+            _ => {}
         }
     }
 
@@ -259,10 +590,18 @@ impl Window {
                 self.pages.pop();
             }
         }
-        let open = self.busy.is_some() || !self.pages.is_empty();
+        self.sync_pickers();
+        self.draw_pictures();
+        let open = self.busy.is_some() || !self.pages.is_empty() && !self.has_pictures();
         app.set_sheet_open(open);
         app.set_busy(self.busy.is_some());
         app.set_typing(self.typing.is_some());
+        let (does, help) = match self.typing {
+            Some(Typing::Search(_)) => ("Search", "Enter searches."),
+            _ => ("Keep", "Enter keeps the title."),
+        };
+        app.set_typing_does(does.into());
+        app.set_typing_help(help.into());
         // While it slides away it keeps its contents.
         if open {
             app.set_sheet_title(self.sheet.title.as_str().into());
@@ -294,6 +633,27 @@ impl Window {
             News::Note { title, text } => {
                 self.busy = None;
                 self.pages.clear();
+                self.open(Page::Note { title, text });
+            }
+            News::Dressed { chosen, text } => {
+                let title = if chosen.is_some() { "The picture is set" } else { "That did not work" };
+                if let Some(settings) = chosen {
+                    self.view.settings = *settings;
+                    // Back to the game. After a failure, back to the pictures.
+                    let game = self.pages.iter().position(|(p, _)| matches!(p, Page::Game(_)));
+                    self.pages.truncate(game.map_or(0, |at| at + 1));
+                }
+                self.busy = None;
+                self.open(Page::Note { title: title.into(), text });
+            }
+            News::Key { has_key, title, text } => {
+                self.view.has_key = has_key;
+                self.busy = None;
+                if matches!(self.pages.last(), Some((Page::Key, _))) {
+                    self.pages.pop();
+                }
+                // They have more, or less, to show now.
+                self.pickers.clear();
                 self.open(Page::Note { title, text });
             }
             News::Leave => {
@@ -355,6 +715,12 @@ impl Window {
         // Pictures were made for the old size.
         self.asked.clear();
         self.layout();
+        let high = self.app.upgrade().map_or(800.0, |app| app.get_units_high());
+        for picker in &mut self.pickers {
+            picker.resize(high);
+        }
+        self.drawn = 0;
+        self.draw_pictures();
     }
 
     pub fn point_at_tile(&mut self, tile: usize) {
@@ -399,7 +765,8 @@ impl Window {
                 (tile.can_tick || entry.state == State::Managed) && !entry.ticked || entry.state == State::NotReady;
             tile.near = self.grid.is_near(place, self.scroll);
             if tile.near && self.asked.insert(entry.key.clone()) {
-                self.loader.ask(Request { key: entry.key.clone(), source: entry.source.clone(), size });
+                let (target, wanted) = (Target::Game(entry.key.clone()), Arc::new(AtomicBool::new(true)));
+                self.loader.ask(Request { target, source: entry.source.clone(), size, wanted });
             } else if !tile.near && self.asked.remove(&entry.key) {
                 (tile.art, tile.has_art) = (Image::default(), false);
             }
@@ -455,17 +822,42 @@ impl Window {
     }
 
     pub fn show_cover(&mut self, request: &Request, picture: Option<Picture>) {
+        let Target::Game(key) = &request.target else { return };
         // It may have scrolled away or changed while loading.
-        let Some(at) = self.entries.iter().position(|e| e.key == request.key && e.source == request.source) else {
+        let Some(at) = self.entries.iter().position(|e| e.key == *key && e.source == request.source) else {
             return;
         };
-        if let (Some(picture), Some(mut tile)) = (picture, self.tiles.row_data(at))
-            && self.asked.contains(&request.key)
+        if let Some(mut tile) = self.tiles.row_data(at)
+            && self.asked.contains(key)
         {
-            (tile.art, tile.has_art) = (Image::from_rgba8(picture), true);
+            // Without a picture, an older one must not stay either.
+            tile.has_art = picture.is_some();
+            tile.art = picture.map(Image::from_rgba8).unwrap_or_default();
             self.tiles.set_row_data(at, tile);
         }
     }
+}
+
+fn picture_of(item: &crate::picker::Item) -> Pic {
+    let title = item.painted.as_deref().unwrap_or_default();
+    let hull = painted::hull(title);
+    Pic {
+        label: item.label.as_str().into(),
+        detail: item.detail.as_str().into(),
+        card: item.art == Source::None && item.painted.is_none(),
+        painted: item.painted.is_some(),
+        title: title.into(),
+        paint: colour(hull.paint),
+        band: colour(hull.band),
+        ink: colour(hull.ink),
+        size: lettering(title),
+        chosen: item.chosen,
+        ..Pic::default()
+    }
+}
+
+fn colour(c: u32) -> Color {
+    Color::from_argb_encoded(0xff00_0000 | c)
 }
 
 /// The words on the big button. Ticks count at once, before the worker has caught up.
@@ -486,7 +878,6 @@ fn go(view: &View, entries: &[Entry]) -> String {
 
 fn painted_tile(entry: &Entry, tile: Tile) -> Tile {
     let hull = painted::hull(&entry.title);
-    let colour = |c: u32| Color::from_argb_encoded(0xff00_0000 | c);
     Tile {
         title: entry.title.as_str().into(),
         paint: colour(hull.paint),
