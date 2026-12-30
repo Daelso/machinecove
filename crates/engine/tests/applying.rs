@@ -300,6 +300,17 @@ fn backups_are_private_and_file_permissions_are_kept() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_restored_config_that_was_missing_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    w.apply(&Pretend::new()).unwrap();
+    fs::remove_file(w.fake.config()).unwrap();
+    whole_files(&w.steam, &w.library, &w.backups, "1", &Pretend::new(), &mut |_| {}).unwrap();
+    assert_eq!(fs::metadata(w.fake.config()).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
 #[test]
 fn only_the_last_ten_backups_are_kept() {
     let mut w = World::new();

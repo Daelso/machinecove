@@ -46,6 +46,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         Cli::Pack { secret, program, out } => {
             let version = env!("CARGO_PKG_VERSION");
             let program = fs::read(program)?;
+            // Compilers put file paths into programs, and those would publish the maintainer's user name.
+            let home = std::env::var("HOME").unwrap_or_default();
+            if home.len() > 1 && program.windows(home.len()).any(|w| w == home.as_bytes()) {
+                return Err(format!("the program contains {home}; build it with ./release.sh").into());
+            }
             let key = SecretKeyBox::from_string(&fs::read_to_string(secret)?)?.into_unencrypted_secret_key()?;
             let file = format!("machinecove-{version}-x86_64");
             let manifest = manifest_for(version, &file, &program);

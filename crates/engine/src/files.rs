@@ -18,7 +18,7 @@ pub fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Replaces a file in one step and keeps its permissions.
+/// Replaces a file in one step and keeps its permissions. A new file is private.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     // Write through a link rather than replacing the link itself.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -28,7 +28,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let temporary = temporary_for(&path)?;
     let write = || {
-        create(&temporary, bytes, mode.unwrap_or(0o644))?;
+        create(&temporary, bytes, mode.unwrap_or(PRIVATE))?;
         fs::rename(&temporary, &path)?;
         sync_folder(&path)
     };
