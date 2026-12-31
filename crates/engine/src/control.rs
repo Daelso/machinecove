@@ -2,7 +2,10 @@
 
 use crate::live::{self, Shown};
 use crate::{Error, Result};
+use std::ffi::OsStr;
 use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -49,6 +52,28 @@ struct Process {
     age: Duration,
 }
 
+/// Whether one certain game is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Playing {
+    No,
+    Yes,
+    /// Something hides what it belongs to, so it may be this game.
+    Unknown,
+}
+
+/// The Proton data a process works with, as Proton itself is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Data {
+    None,
+    At(PathBuf),
+    Hidden,
+}
+
+struct Seen {
+    process: Process,
+    data: Data,
+}
+
 impl LinuxSteam {
     pub fn new(root: &Path) -> Self {
         Self {
@@ -76,6 +101,17 @@ impl LinuxSteam {
         let all = processes()?;
         let has = |name: &str| all.iter().any(|p| p.name == name);
         Ok(has("plasmashell") && has("steamwebhelper"))
+    }
+
+    /// Whether this game is running, or something it left behind. MachineCove itself is a game to Steam too, so
+    /// [`State::game_running`] would not do.
+    pub fn playing(&self, app_id: u32) -> Playing {
+        let data = self.root.join("steamapps/compatdata").join(app_id.to_string());
+        let data = data.canonicalize().unwrap_or(data);
+        let Ok(folders) = process_folders() else { return Playing::Unknown };
+        let up = uptime().unwrap_or_default();
+        let seen = |folder: PathBuf| Some(Seen { process: read_process(&folder, up)?, data: proton_data(&folder) });
+        playing(&folders.into_iter().filter_map(seen).collect::<Vec<_>>(), app_id, &data)
     }
 
     fn command(&self) -> Result<Vec<PathBuf>> {
@@ -176,6 +212,40 @@ fn is_game(p: &Process) -> bool {
     p.name == "reaper" && p.arguments.iter().any(|a| a == "SteamLaunch")
 }
 
+fn playing(all: &[Seen], app_id: u32, data: &Path) -> Playing {
+    let own = format!("AppId={app_id}");
+    let is_it = |s: &Seen| {
+        is_game(&s.process) && s.process.arguments.contains(&own) || matches!(&s.data, Data::At(at) if at == data)
+    };
+    // Linux hides a few harmless processes too, so only one that looks like a Windows program raises doubt.
+    let may_be = |s: &Seen| {
+        let is_program = |a: &String| a.to_ascii_lowercase().ends_with(".exe");
+        s.data == Data::Hidden && (s.process.name.starts_with("wine") || s.process.arguments.iter().any(is_program))
+    };
+    if all.iter().any(is_it) {
+        Playing::Yes
+    } else if all.iter().any(may_be) {
+        Playing::Unknown
+    } else {
+        Playing::No
+    }
+}
+
+fn proton_data(process: &Path) -> Data {
+    let surroundings = match fs::read(process.join("environ")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Data::Hidden,
+        // It has just ended.
+        Err(_) => return Data::None,
+    };
+    let path = surroundings.split(|b| *b == 0).find_map(|v| v.strip_prefix(b"STEAM_COMPAT_DATA_PATH="));
+    path.map_or(Data::None, |p| {
+        let path = PathBuf::from(OsStr::from_bytes(p));
+        // Steam may name it by way of `~/.steam`.
+        Data::At(path.canonicalize().unwrap_or(path))
+    })
+}
+
 pub(crate) fn on_path(name: &str) -> Result<PathBuf> {
     std::env::var_os("PATH")
         .iter()
@@ -187,17 +257,22 @@ pub(crate) fn on_path(name: &str) -> Result<PathBuf> {
 }
 
 fn processes() -> Result<Vec<Process>> {
+    let up = uptime().unwrap_or_default();
+    // A process that ends while we look is simply not there any more.
+    Ok(process_folders()?.iter().filter_map(|folder| read_process(folder, up)).collect())
+}
+
+/// Where Linux describes each process of this user.
+fn process_folders() -> Result<Vec<PathBuf>> {
     let folder = Path::new("/proc");
     let failed = |e| Error::at(folder, format!("cannot see whether Steam is running: {e}"));
     let me = fs::metadata("/proc/self").map_err(failed)?.uid();
-    let up = uptime().unwrap_or_default();
     Ok(fs::read_dir(folder)
         .map_err(failed)?
         .flatten()
         .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
         .filter(|e| e.metadata().is_ok_and(|m| m.uid() == me))
-        // A process that ends while we look is simply not there any more.
-        .filter_map(|e| read_process(&e.path(), up))
+        .map(|e| e.path())
         .collect())
 }
 
@@ -297,5 +372,52 @@ mod tests {
         assert!(running(Path::new("/usr/bin/bash")), "when in doubt, Steam counts as running");
         assert!(steam.is_this_steam(&Process { program: None, ..process("steam", &[], Path::new("/x")) }));
         assert!(!steam.is_this_steam(&process("steamwebhelper", &[], Path::new("/x"))));
+    }
+
+    fn seen(name: &str, arguments: &[&str], data: Data) -> Seen {
+        Seen { process: process(name, arguments, Path::new("/x")), data }
+    }
+
+    #[test]
+    fn one_game_is_told_from_others() {
+        let data = Path::new("/s/compatdata/5");
+        let reaper = |id: &str| seen("reaper", &["reaper", "SteamLaunch", id, "--", "x"], Data::None);
+        let is = |all: &[Seen]| playing(all, 5, data);
+        assert_eq!(is(&[]), Playing::No);
+        assert_eq!(is(&[reaper("AppId=5")]), Playing::Yes);
+        assert_eq!(is(&[reaper("AppId=55")]), Playing::No, "MachineCove itself, for example");
+        assert_eq!(is(&[seen("reaper", &["reaper", "AppId=5"], Data::None)]), Playing::No);
+        assert_eq!(is(&[seen("ox.exe", &["ox.exe"], Data::At(data.into()))]), Playing::Yes, "left behind by the game");
+        assert_eq!(is(&[seen("ox.exe", &["ox.exe"], Data::At("/s/compatdata/55".into()))]), Playing::No);
+    }
+
+    #[test]
+    fn what_cannot_be_told_is_not_taken_for_a_no() {
+        let is = |all: &[Seen]| playing(all, 5, Path::new("/s/compatdata/5"));
+        let hidden = |name: &str, arguments: &[&str]| seen(name, arguments, Data::Hidden);
+        assert_eq!(is(&[hidden("(sd-pam)", &["(sd-pam)"]), hidden("gamescope", &["gamescope"])]), Playing::No);
+        assert_eq!(is(&[hidden("wineserver", &["wineserver"])]), Playing::Unknown);
+        assert_eq!(is(&[hidden("a very long nam", &["Z:\\ox\\a very long name.EXE", "-x"])]), Playing::Unknown);
+        let ours = seen("x", &[], Data::At("/s/compatdata/5".into()));
+        assert_eq!(is(&[hidden("wineserver", &[]), ours]), Playing::Yes);
+    }
+
+    #[test]
+    fn a_running_program_shows_its_proton_data_through_links_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let steam = LinuxSteam::new(&dir.path().join("steam"));
+        let data = dir.path().join("steam/steamapps/compatdata/5");
+        fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("steam"), dir.path().join("link")).unwrap();
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .env("STEAM_COMPAT_DATA_PATH", dir.path().join("link/steamapps/compatdata/5"))
+            .spawn()
+            .unwrap();
+        let during = steam.playing(5);
+        let other = steam.playing(6);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!((during, other, steam.playing(5)), (Playing::Yes, Playing::No, Playing::No));
     }
 }
