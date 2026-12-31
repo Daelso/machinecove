@@ -1,0 +1,8 @@
+[Application]
+name=io.github.daelso.machinecove
+runtime=org.freedesktop.Platform/x86_64/26.08
+sdk=org.freedesktop.Sdk/x86_64/26.08
+command=machinecove
+
+[Session Bus Policy]
+org.freedesktop.Flatpak=talk

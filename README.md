@@ -1,0 +1,191 @@
+<div align="center">
+<img src="crates/engine/art/icon.png" width="112" alt="">
+
+# MachineCove
+
+**Turns folders of Windows games you already have into proper Steam library entries.**<br>
+Made for SteamOS and the couch. Works on other Linux desktops too.
+
+[Install](#install) · [First start](#first-start) · [How I use it](#how-i-use-it) · [If something goes wrong](#if-something-goes-wrong)
+
+<img src="docs/pictures/games.png" width="820" alt="New games wait above the waterline, games in Steam sit below it">
+</div>
+
+Steam can start any Windows game through Proton, but adding one by hand means finding the right `.exe`, typing a
+title, choosing a Proton version and hunting for artwork. With a controller, that is no fun at all.
+
+Point MachineCove at the folder that holds your games and it does those steps for all of them:
+
+- **Finds the right program.** It looks past uninstallers, crash handlers and config tools, and asks when it is not
+  sure.
+- **Sets title, cover and Proton version.** Covers come from Steam's store, from SteamGridDB with your own key, or
+  from a picture you choose. A game nobody has a cover for gets a painted one.
+- **Needs only a controller.** You can add games straight from Gaming Mode.
+- **Is careful with Steam's files.** You see every change first, a backup is made, and the last change can be taken
+  back.
+
+## What it is for, and what it is not
+
+The goal is simple: a game you copied to your machine should be as easy to start as one you installed from Steam.
+
+- It never changes, moves or deletes your games or their saves.
+- It leaves shortcuts you made yourself alone, unless you ask it to manage one.
+- It does not download games, and has nothing to do with DRM or licence checks. It is for games you already have.
+- It handles Windows games with an `.exe`. Emulators, emulated games and recompiled ports are skipped, because other
+  tools do those well.
+
+## Install
+
+You need 64-bit Linux (Intel or AMD) with Steam installed and signed in once. On a Steam Machine or Steam Deck, first
+go to Desktop Mode: Steam button → Power → Switch to Desktop.
+
+### The easy way
+
+1. Download **[Install-MachineCove.desktop](https://github.com/Daelso/machinecove/releases/latest/download/Install-MachineCove.desktop)**.
+2. Double-click it, and confirm that you want to run it.
+
+That is all. MachineCove opens, and is in the start menu under Games. No password is needed, because everything goes
+into your home folder. If your browser saved the file as `.desktop.download`, remove the `.download` first.
+
+The same from a terminal:
+
+```sh
+curl -fsSL https://github.com/Daelso/machinecove/releases/latest/download/install.sh | sh
+```
+
+### Other ways
+
+| | How | Updates |
+|---|---|---|
+| **AppImage** | Download the `.AppImage` from the [latest release](https://github.com/Daelso/machinecove/releases/latest), allow it to run (Properties → Permissions), double-click it | From MachineCove's menu |
+| **Flatpak** | `flatpak install --user https://daelso.github.io/machinecove/machinecove.flatpakref` | With your other Flatpaks, or from MachineCove's menu |
+
+All of them use the same settings, so you can change from one to another. If MachineCove is in your Steam library,
+take the old entry out and add the new one from the menu.
+
+The Flatpak is **not sandboxed**. MachineCove has to close Steam, start it again and see whether a game is running,
+and a sandbox prevents exactly that. It comes from its own signed repository, not from Flathub.
+
+### Remove it
+
+```sh
+curl -fsSL https://github.com/Daelso/machinecove/releases/latest/download/install.sh | sh -s -- --remove
+```
+
+Your games stay in Steam. To take those out as well, do that in MachineCove first: press **Y** on a game. Settings and
+backups stay in `~/.local/share/machinecove` until you delete that folder.
+
+## First start
+
+A short introduction takes you through the setup:
+
+<img src="docs/pictures/introduction.png" width="620" alt="The introduction asks for your games folder and says what it found">
+
+1. **Choose your games folder.** On this machine, an SD card or a drive. Each game needs a folder of its own in it:
+
+   ```
+   Games/
+   ├── Moon Quest/
+   ├── Star Harbour/
+   └── Tiny Farm/
+   ```
+2. **Check Proton.** Proton Experimental is a good start. If it is missing, Steam can install it from here.
+3. **Put MachineCove in Steam**, on the last page. From then on you can open it in Gaming Mode.
+
+You can see it again at any time: Menu → How MachineCove works.
+
+## Add games
+
+Copy a game into your folder and open MachineCove. New games wait above the waterline, and games that are in Steam sit
+below it.
+
+| Controller | Keyboard | |
+|---|---|---|
+| D-pad | Arrow keys | Look around |
+| A | Enter | Tick a game, or leave it out |
+| Y | O | Change title, cover, program or Proton |
+| X | X | Add the ticked games to Steam |
+| ☰ | Esc | Menu |
+
+Steam only reads its list of games when it starts. In Desktop Mode, Steam closes for a moment and comes back. In Gaming
+Mode, the screen goes to Desktop Mode for about a minute and returns by itself.
+
+<img src="docs/pictures/confirm.png" width="410" alt="Every change is shown before it is made"> <img src="docs/pictures/options.png" width="410" alt="Title, cover, program and Proton can be changed for each game">
+
+**Covers from SteamGridDB:** copy your free API key from steamgriddb.com (Preferences → API) into a text file called
+`steamgriddb.txt`, and put it in your home folder. MachineCove finds it, tests it, stores it where only you can read
+it, and deletes the text file.
+
+## How I use it
+
+I wrote MachineCove for my own Steam Machine, which runs SteamOS 3.9 with Decky Loader.
+
+1. My games are on my Windows PC. I copy a game's folder over the network to the Steam Machine with WinSCP.
+2. I open MachineCove from Gaming Mode with the controller. It is in my library like a game.
+3. A game that is still being copied is marked as not ready, and becomes available by itself when the copy is done.
+4. I press **X**. The screen goes to Desktop Mode and back, and the game is in my library with its cover.
+5. I play it with Proton Experimental. If a game needs another version, I change it for that game alone.
+
+New versions of MachineCove come through its own menu, so that needs no keyboard either.
+
+Decky Loader is not needed. It does have one nice effect: Steam then shows a new cover right away instead of after its
+next start.
+
+## If something goes wrong
+
+- **A game does not start.** Press **Y** on it and check **Program** first, then try another **Proton** version. Some
+  games need extra parts of Windows, which MachineCove does not install.
+- **Needs installing.** Only an installer was found. MachineCove never runs one. Install the game first, then point
+  MachineCove at the installed folder.
+- **Not ready.** Files are still arriving, or changed less than a minute ago.
+- **Take back the last change.** Menu → Take back the last change. Everything you did in Steam since then stays.
+- **Go back to an older backup.** `machinecove restore` lists the last ten. This puts back Steam's complete files, so it
+  also undoes newer shortcuts and may sign you out of Steam.
+- **An update was bad.** `machinecove update --go-back` (not for the Flatpak).
+
+The commands are in `~/.local/bin/machinecove` if you used the installer. For anything else,
+[open an issue](https://github.com/Daelso/machinecove/issues).
+
+## Privacy and safety
+
+- To find pictures, MachineCove sends the titles of your games to Steam's store, and to SteamGridDB if you added a key.
+  It also asks GitHub for new versions when you choose to update. It sends nothing else, and has no accounts or
+  statistics.
+- Backups contain Steam's own settings, which hold your sign-in, so only your user can read them. Do not share them.
+- Updates from the menu are signed. MachineCove checks the signature and the checksum before it uses one.
+
+## Without the window
+
+```sh
+machinecove scan ~/Games --explain     # what is there, and why each program was chosen
+machinecove apply ~/Games --dry-run    # exactly what would change
+machinecove apply ~/Games              # make the changes, after asking
+machinecove undo                       # take back the last apply
+```
+
+`machinecove --help` lists the rest.
+
+## Build it yourself
+
+You need Rust 1.95 or newer, `pkg-config`, and the development files of udev and fontconfig (on Debian and Ubuntu:
+`libudev-dev libfontconfig-dev`).
+
+```sh
+git clone https://github.com/Daelso/machinecove
+cd machinecove
+cargo build --release -p machinecove-cli     # the program is target/release/machinecove
+cargo test --workspace                       # uses pretend Steam folders, never your own
+```
+
+| Folder | What it does |
+|---|---|
+| `crates/core` | Finding programs and titles, and Steam's file formats. No file access |
+| `crates/engine` | Scanning, planning, applying, backups, pictures, updates |
+| `crates/gui` | The window |
+| `crates/cli` | The program and its commands |
+| `packaging` | Installer, AppImage and Flatpak |
+
+## Licence
+
+[GPL-3.0-or-later](LICENSE). The Barlow fonts are under the SIL Open Font License. MachineCove is not connected to
+Valve, Steam or SteamGridDB.

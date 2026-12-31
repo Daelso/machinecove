@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.daelso.machinecove</id>
+  <name>MachineCove</name>
+  <summary>Add folders of Windows games to Steam</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.daelso">
+    <name>Daelso</name>
+  </developer>
+  <description>
+    <p>MachineCove takes folders of Windows games you already have and adds them to your Steam library, each with the right program, a title, a cover and a Proton version. It is made for SteamOS and works from the couch with only a controller.</p>
+    <ul>
+      <li>Finds the program that starts each game, and says why it chose it</li>
+      <li>Shows every change before it is made, makes a backup, and can take the last change back</li>
+      <li>Gets covers from Steam's store, from SteamGridDB with your own key, or from a file</li>
+      <li>Adds games from Gaming Mode, and returns there by itself</li>
+      <li>Never changes the games themselves</li>
+    </ul>
+    <p>MachineCove has to close and start Steam, so it runs outside the Flatpak sandbox.</p>
+  </description>
+  <launchable type="desktop-id">io.github.daelso.machinecove.desktop</launchable>
+  <icon type="stock">io.github.daelso.machinecove</icon>
+  <categories>
+    <category>Game</category>
+    <category>Utility</category>
+  </categories>
+  <url type="homepage">https://github.com/Daelso/machinecove</url>
+  <url type="bugtracker">https://github.com/Daelso/machinecove/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>New games above the waterline, games in Steam below it</caption>
+      <image>https://raw.githubusercontent.com/Daelso/machinecove/main/docs/pictures/games.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The introduction sets everything up</caption>
+      <image>https://raw.githubusercontent.com/Daelso/machinecove/main/docs/pictures/introduction.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">640</display_length>
+  </requires>
+  <supports>
+    <control>gamepad</control>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <releases>
+    <release version="0.4.0" date="2026-12-30">
+      <description>
+        <p>A guided introduction, and an installer, an AppImage and a Flatpak.</p>
+      </description>
+    </release>
+  </releases>
+</component>

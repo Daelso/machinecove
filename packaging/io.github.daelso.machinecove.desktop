@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MachineCove
+Comment=Add folders of Windows games to Steam
+Exec=machinecove
+Icon=io.github.daelso.machinecove
+Terminal=false
+Categories=Game;Utility;
+Keywords=Steam;Proton;Games;Library;

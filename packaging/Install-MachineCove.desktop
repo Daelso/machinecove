@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install MachineCove
+Comment=Installs or updates MachineCove for this user
+Exec=sh -c "curl -fsSL --connect-timeout 20 https://github.com/Daelso/machinecove/releases/latest/download/install.sh | sh -s -- --open; echo; echo You can close this window with Enter.; read answer"
+Icon=steamdeck-gaming-return
+Terminal=true
+StartupNotify=false
+Categories=Game;
