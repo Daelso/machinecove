@@ -13,7 +13,7 @@ use crate::{Error, Result, files};
 use list::List;
 use look::{Haul, Roots, Trees, in_words};
 use machinecove_core::saves::{Fit, Kind, Place, Root, fitting, is_safe_path};
-use restore::{Job, Restored, Settled};
+use restore::{GivenUp, Job, Restored, Settled};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,6 +67,9 @@ struct Notes {
     spots: Vec<Spot>,
     #[serde(default)]
     list_declined: bool,
+    /// Copies from before a restore that were not there when they should have become the user's own backups.
+    #[serde(default)]
+    to_keep: BTreeSet<(u32, String)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -595,14 +598,40 @@ impl Saves<'_> {
     }
 
     fn settle(&self, game: &Subject, watch: &dyn Watch) -> Result<Settled> {
+        self.keep_late()?;
         self.with_job(game, &self.roots(game), &self.spot()?, &[], |job| restore::settle(job, watch))
     }
 
-    /// Leaves the unfinished restore of this game as it is. No save is changed. Gives the copy from before the restore.
-    pub fn give_up(&self, app_id: u32) -> Result<Option<PathBuf>> {
+    /// Leaves the unfinished restore of this game as it is. No save is changed. If the copy from before the restore is
+    /// not there, nothing happens unless the user wants to go on `without_copy`.
+    pub fn give_up(&self, app_id: u32, without_copy: bool) -> Result<GivenUp> {
         let _lock = self.lock()?;
-        let game = unknown(app_id, String::new());
-        self.with_job(&game, &Roots { proton: None, game: None }, &Spot::own(self.data), &[], restore::give_up)
+        // They say which drives there are.
+        self.notes()?;
+        let remember = |file: &Path| {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.change(|notes| notes.to_keep.extend([(app_id, name)]))
+        };
+        let remember: Option<restore::Remember> = if without_copy { Some(&remember) } else { None };
+        let (game, roots) = (unknown(app_id, String::new()), Roots { proton: None, game: None });
+        self.with_job(&game, &roots, &Spot::own(self.data), &[], |job| restore::give_up(job, remember))
+    }
+
+    /// Makes copies the user's own that were not there when that was due. Before anything that could drop them.
+    fn keep_late(&self) -> Result<()> {
+        let notes = self.notes()?;
+        if notes.to_keep.is_empty() {
+            return Ok(());
+        }
+        let mut spots: Vec<Spot> = notes.spots.iter().filter_map(|s| s.found_again(self.media)).collect();
+        spots.push(Spot::own(self.data));
+        for (app_id, name) in &notes.to_keep {
+            if let Some(file) = spots.iter().find_map(|s| s.find(*app_id, name.as_ref())) {
+                restore::make_own(file)?;
+                self.change(|notes| notes.to_keep.retain(|(id, n)| (id, n) != (app_id, name)))?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether the notes are there and make no sense. Those of a newer version do.

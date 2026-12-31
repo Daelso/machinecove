@@ -818,6 +818,10 @@ impl Window {
                 (self.busy, self.can_stop) = (None, false);
                 self.open(Page::Saves(SavesPage::DriveMissing(path, Box::new(again))));
             }
+            SavesNews::CopyMissing(key, copy) => {
+                (self.busy, self.can_stop) = (None, false);
+                self.open(Page::Saves(SavesPage::GiveUpWithout(key, copy)));
+            }
             news => {
                 if matches!(news, SavesNews::Measured(..)) {
                     (self.busy, self.can_stop) = (None, false);

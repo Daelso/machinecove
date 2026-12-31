@@ -548,11 +548,12 @@ fn describe(file: &Path) -> Result<Details> {
         return Err(Error::at(file, "made by a newer version of MachineCove"));
     }
     let details: Details = serde_json::from_slice(&text).map_err(|_| damaged(file))?;
-    if is_sound(&details) { Ok(details) } else { Err(damaged(file)) }
+    if details.places.len() <= MOST_PLACES { Ok(details) } else { Err(damaged(file)) }
 }
 
-/// Whether every path stays where it belongs, and all files can be there at the same time.
-fn is_sound(details: &Details) -> bool {
+/// Whether every path stays where it belongs, and all files can be there at the same time. This takes a while for a
+/// very large backup, or for one that was made to take long.
+fn is_sound(details: &Details, watch: &dyn Watch) -> Result<bool> {
     // Saves are never in Windows' own folder, but a backup made to do harm would like to write there.
     let is_harmless = |p: &Place| p.root == Root::Game || !p.may_hold("windows");
     let is_place = |p: &Place| (p.path.is_empty() || is_safe_path(&p.path)) && is_harmless(p);
@@ -564,21 +565,36 @@ fn is_sound(details: &Details) -> bool {
         above.any(|a| files.contains(&(*root, a)))
     };
     let paths = files.iter().chain(&folders).map(|(_, p)| *p).chain(details.places.iter().map(|p| p.path.as_str()));
-    // Before the rest, which takes long if there are very many.
-    details.places.len() <= MOST_PLACES
-        && paths.clone().all(|p| p.len() <= LONGEST_PATH && !p.split('/').any(|n| n.starts_with(WORK_FOLDER)))
+    let is_fine = paths.clone().all(|p| p.len() <= LONGEST_PATH && !p.split('/').any(|n| n.starts_with(WORK_FOLDER)))
         && details.places.iter().all(is_place)
         && files.len() == details.files.len()
         && folders.len() == details.folders.len()
-        && files.iter().all(|(root, path)| is_safe_path(path) && belongs(*root, &|p| p.covers(path)))
-        && folders.iter().all(|(root, path)| is_safe_path(path) && belongs(*root, &|p| p.has_folder(path)))
         && files.is_disjoint(&folders)
-        && !files.iter().chain(&folders).any(has_file_above)
+        && !files.iter().chain(&folders).any(has_file_above);
+    if !is_fine {
+        return Ok(false);
+    }
+    for (root, path) in &files {
+        watch.step(Step::Checking { done: 0, all: 0 })?;
+        if !is_safe_path(path) || !belongs(*root, &|p| p.covers(path)) {
+            return Ok(false);
+        }
+    }
+    for (root, path) in &folders {
+        watch.step(Step::Checking { done: 0, all: 0 })?;
+        if !is_safe_path(path) || !belongs(*root, &|p| p.has_folder(path)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Reads the complete backup and compares everything with its description.
 pub fn check(file: &Path, watch: &dyn Watch) -> Result<Details> {
     let details = describe(file)?;
+    if !is_sound(&details, watch)? {
+        return Err(damaged(file));
+    }
     let mut zip = open(file)?;
     if zip.len() != details.files.len() + 1 {
         return Err(damaged(file));

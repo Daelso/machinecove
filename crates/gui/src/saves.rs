@@ -22,6 +22,8 @@ pub enum SavesPage {
     Unfinished(String),
     /// A second look before such a restore is left as it is.
     GiveUp(String),
+    /// The same if the copy from before the restore is not there.
+    GiveUpWithout(String, PathBuf),
     /// What to back up.
     Choose(String),
     /// A folder of the game to add. Without one, the two to start from.
@@ -69,7 +71,8 @@ pub enum SavesAsk {
     Delete(String, PathBuf),
     /// Finish restores that were interrupted.
     Settle,
-    GiveUp(String),
+    /// Also without the copy from before the restore?
+    GiveUp(String, bool),
     /// Put damaged notes aside.
     NewNotes,
     FetchList,
@@ -121,6 +124,8 @@ pub enum SavesNews {
         worked: bool,
     },
     DriveMissing(PathBuf, SavesAsk),
+    /// The copy from before a restore that the user wants to give up is not there.
+    CopyMissing(String, PathBuf),
 }
 
 /// What is the same for all games.
@@ -257,7 +262,7 @@ impl SavesView {
                 self.answered(&SavesAsk::Compare(key.clone(), file.clone()));
                 self.games.entry(key).or_default().compared.insert(file, comparison);
             }
-            SavesNews::Done { .. } | SavesNews::DriveMissing(..) => {}
+            SavesNews::Done { .. } | SavesNews::DriveMissing(..) | SavesNews::CopyMissing(..) => {}
         }
     }
 
@@ -543,7 +548,20 @@ pub fn sheet(at: &SavesPage, view: &View) -> Option<Sheet> {
                 "MachineCove then stops trying, and changes nothing. The copy from before the restore becomes one of your \
                  own backups, so you can restore it afterwards. Saves that were moved aside stay in the game's folders, \
                  in one named .machinecove-restore- and some letters.\n\nDo this only if finishing keeps failing.",
-                vec![back("Not now"), Row::new("Leave it as it is", "", ask(SavesAsk::GiveUp(key.clone())))],
+                vec![back("Not now"), Row::new("Leave it as it is", "", ask(SavesAsk::GiveUp(key.clone(), false)))],
+            )
+        }
+        SavesPage::GiveUpWithout(key, copy) => {
+            view.saves.general()?.unfinished.get(key)?;
+            page(
+                "The copy is not there",
+                format!(
+                    "The saves from before the restore were copied to {}. If that is on a drive, put it in and try \
+                     again.\n\nYou can also go on without it. If the copy turns up later, MachineCove keeps it as one of \
+                     your own backups.",
+                    copy.display()
+                ),
+                vec![back("Not now"), Row::new("Go on without it", "", ask(SavesAsk::GiveUp(key.clone(), true)))],
             )
         }
         SavesPage::Choose(key) => choose(find(key)?, survey(key), view),
@@ -1532,7 +1550,9 @@ mod tests {
         let s = show(SavesPage::Unfinished("99".into()), &v);
         assert_eq!(s.rows[1].act, open(SavesPage::GiveUp("99".into())));
         let s = show(SavesPage::GiveUp("99".into()), &v);
-        assert_eq!((&s.rows[0].act, asks(&s)), (&Act::Back, vec![&SavesAsk::GiveUp("99".into())]));
+        assert_eq!((&s.rows[0].act, asks(&s)), (&Act::Back, vec![&SavesAsk::GiveUp("99".into(), false)]));
+        let s = show(SavesPage::GiveUpWithout("99".into(), "/card/x.zip".into()), &v);
+        assert_eq!((&s.rows[0].act, asks(&s)), (&Act::Back, vec![&SavesAsk::GiveUp("99".into(), true)]));
         v.saves.hear(SavesNews::General(Ok(general())));
         assert_eq!(sheet(&SavesPage::Unfinished("99".into()), &v), None, "it closes when it is over");
     }
