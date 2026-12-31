@@ -5,8 +5,11 @@ use machinecove_core::saves::{Kind, Place, Root};
 use machinecove_engine::Result;
 use machinecove_engine::control::Playing;
 use machinecove_engine::saves::list;
-use machinecove_engine::saves::store::Sort;
-use machinecove_engine::saves::{Basis, Doubt, ListState, Registry, Saves, Step, Subject, Survey, Trouble, Watch};
+use machinecove_engine::saves::restore::Restored;
+use machinecove_engine::saves::store::{Backup, Sort};
+use machinecove_engine::saves::{
+    Basis, Comparison, Doubt, ListState, Registry, Saves, Step, Subject, Survey, Trouble, Watch,
+};
 use machinecove_engine::steam::Steam;
 use machinecove_engine::web::Download;
 use machinecove_testkit::{FakePrefix, FakeSteam, write};
@@ -99,10 +102,20 @@ impl World {
     }
 
     fn survey(&self) -> Survey {
-        self.with(|s| s.survey(&self.ox(), &Quiet)).unwrap()
+        self.with(|s| s.survey(&self.ox(), &[], &Quiet)).unwrap()
     }
 
-    fn back_up(&self, places: &[Place]) -> std::result::Result<machinecove_engine::saves::store::Backup, Trouble> {
+    fn compare(&self, backup: &Backup) -> Comparison {
+        self.with(|s| s.compare(&self.ox(), backup, &Quiet)).unwrap()
+    }
+
+    /// After a look at what is there now.
+    fn restore(&self, backup: &Backup, places: &[Place], watch: &dyn Watch) -> std::result::Result<Restored, Trouble> {
+        let seen = self.compare(backup);
+        self.with(|s| s.restore(&self.ox(), backup, places, &seen, false, watch))
+    }
+
+    fn back_up(&self, places: &[Place]) -> std::result::Result<Backup, Trouble> {
         self.with(|s| s.back_up(&self.ox(), places, false, &Quiet))
     }
 }
@@ -175,7 +188,7 @@ fn the_store_game_the_user_chose_decides() {
     w.save(&roaming("Ox/a.sav"), "a");
     w.list(OX);
     let other = Subject { title: "Something else".into(), store: Some(12), ..w.ox() };
-    let survey = w.with(|s| s.survey(&other, &Quiet)).unwrap();
+    let survey = w.with(|s| s.survey(&other, &[], &Quiet)).unwrap();
     assert_eq!(survey.basis, Basis::Listed("Ox".into()));
 }
 
@@ -229,7 +242,7 @@ fn nothing_happens_while_the_game_runs() {
     for playing in [Playing::Yes, Playing::Unknown] {
         w.playing.set(playing);
         assert!(why(w.back_up(&places).unwrap_err()).contains("running"));
-        assert!(w.with(|s| s.restore(&w.ox(), &backup, &places, false, &Quiet)).is_err());
+        assert!(w.restore(&backup, &places, &Quiet).is_err());
     }
     // It starts while the files are being copied.
     struct Starts<'a>(&'a World);
@@ -253,7 +266,7 @@ fn a_restore_needs_a_yes_to_exactly_these_places() {
     let places = [folder(&roaming("Ox"))];
     let backup = w.back_up(&places).unwrap();
     w.save(&roaming("Ox/a.sav"), "now");
-    let restore = |agreed: &[Place]| w.with(|s| s.restore(&w.ox(), &backup, agreed, false, &Quiet));
+    let restore = |agreed: &[Place]| w.restore(&backup, agreed, &Quiet);
     assert!(restore(&[]).is_err() && restore(&[folder(&roaming("Other"))]).is_err());
     let done = restore(&places).unwrap();
     assert!(done.safety.is_some() && done.is_clean);
@@ -275,7 +288,7 @@ fn a_comparison_says_what_a_restore_would_change() {
     file.set_modified(SystemTime::now() + Duration::from_secs(100)).unwrap();
     assert!(compare().is_newer);
     for _ in 0..5 {
-        w.with(|s| s.restore(&w.ox(), &backup, &places, false, &Quiet)).unwrap();
+        w.restore(&backup, &places, &Quiet).unwrap();
     }
     let oldest = w.with(|s| s.backups(ID)).unwrap().all.into_iter().rfind(|b| b.sort == Sort::Safety).unwrap();
     assert_eq!(compare().surplus, [oldest.file]);
@@ -283,7 +296,7 @@ fn a_comparison_says_what_a_restore_would_change() {
     // On a machine that knows nothing of this game yet, the places in a backup are only its own claim.
     fs::remove_file(w.data().join("saves.json")).unwrap();
     assert_eq!(compare().unfamiliar, places);
-    w.with(|s| s.restore(&w.ox(), &backup, &places, false, &Quiet)).unwrap();
+    w.restore(&backup, &places, &Quiet).unwrap();
     assert!(compare().unfamiliar.is_empty(), "now the user has agreed to them");
 }
 
@@ -304,7 +317,7 @@ fn a_missing_drive_is_said_and_never_replaced_silently() {
     fs::rename(&card, &away).unwrap();
     let Err(Trouble::DriveMissing(path)) = w.back_up(&places) else { panic!() };
     assert!(path.ends_with("card/MachineCove saves"));
-    assert!(matches!(w.with(|s| s.restore(&w.ox(), &own, &places, false, &Quiet)), Err(Trouble::DriveMissing(_))));
+    assert!(matches!(w.restore(&own, &places, &Quiet), Err(Trouble::DriveMissing(_))));
     let here = w.with(|s| s.back_up(&w.ox(), &places, true, &Quiet)).unwrap();
     assert!(here.file.starts_with(w.data()));
     let shelf = w.with(|s| s.backups(ID)).unwrap();
@@ -352,7 +365,7 @@ fn an_interrupted_restore_is_settled_first_and_its_backups_stay() {
             Ok(())
         }
     }
-    let run = || w.with(|s| s.restore(&w.ox(), &backup, &places, false, &Dies));
+    let run = || w.restore(&backup, &places, &Dies);
     // The second time with the journal of the first, at the first step of the swap.
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
     assert!(ended.is_err_and(|e| e.is::<Dead>()));
@@ -420,4 +433,89 @@ fn choosing_a_folder_shows_only_what_may_be_chosen() {
     assert!(w.with(|s| s.folders(&w.ox(), Root::Proton, "../..")).is_err());
     let found = w.with(|s| s.measure(&w.ox(), &folder(&roaming("Ox")), &Quiet)).unwrap();
     assert_eq!((found.files, found.bytes, found.ticked), (1, 1, true));
+}
+
+#[test]
+fn a_restore_is_refused_if_the_saves_changed_since_the_user_looked() {
+    let w = World::new();
+    w.save(&roaming("Ox/a.sav"), "then");
+    let places = [folder(&roaming("Ox"))];
+    let backup = w.back_up(&places).unwrap();
+    let seen = w.compare(&backup);
+    w.save(&roaming("Ox/a.sav"), "played on");
+    let e = why(w.with(|s| s.restore(&w.ox(), &backup, &places, &seen, false, &Quiet)).unwrap_err());
+    assert!(e.contains("Look again"), "{e}");
+    assert_eq!(fs::read_to_string(w.prefix.drive.join(roaming("Ox/a.sav"))).unwrap(), "played on");
+    w.restore(&backup, &places, &Quiet).unwrap();
+}
+
+#[test]
+fn copies_that_go_are_named_even_if_the_chosen_drive_is_missing() {
+    let w = World::new();
+    w.save(&roaming("Ox/a.sav"), "a");
+    let places = [folder(&roaming("Ox"))];
+    let backup = w.back_up(&places).unwrap();
+    for _ in 0..5 {
+        w.restore(&backup, &places, &Quiet).unwrap();
+    }
+    let card = w.dir.path().join("media/card");
+    fs::create_dir_all(&card).unwrap();
+    w.with(|s| s.choose_spot(&card)).unwrap();
+    assert!(w.compare(&backup).surplus.is_empty(), "the card has none");
+    fs::rename(&card, w.dir.path().join("away")).unwrap();
+    let seen = w.compare(&backup);
+    assert_eq!(seen.surplus.len(), 1);
+    w.with(|s| s.restore(&w.ox(), &backup, &places, &seen, true, &Quiet)).unwrap();
+    assert!(!seen.surplus[0].exists(), "that is the one that went");
+}
+
+#[test]
+fn work_that_is_done_counts_even_if_it_cannot_be_remembered() {
+    use std::os::unix::fs::PermissionsExt;
+    /// From the first check on, no notes can be written.
+    struct Closes(PathBuf);
+    impl Watch for Closes {
+        fn step(&self, step: Step) -> Result<()> {
+            if matches!(step, Step::Checking { .. }) {
+                fs::set_permissions(&self.0, fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            Ok(())
+        }
+    }
+    let w = World::new();
+    w.save(&roaming("Ox/a.sav"), "a");
+    let made = w.with(|s| s.back_up(&w.ox(), &[folder(&roaming("Ox"))], false, &Closes(w.data())));
+    fs::set_permissions(w.data(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(made.unwrap().file.exists());
+}
+
+#[test]
+fn links_are_named_for_each_place_and_added_places_are_looked_at_again() {
+    let w = World::new();
+    w.save(&roaming("Ox/settings.ini"), "s");
+    std::os::unix::fs::symlink("/elsewhere", w.prefix.drive.join(roaming("Ox/Saves"))).unwrap();
+    let survey = w.survey();
+    assert_eq!(survey.found[0].skipped, [(Root::Proton, roaming("Ox/Saves"))]);
+    write(w.game().join("mine/a.sav"), "abc").unwrap();
+    let added = [Place { root: Root::Game, path: "mine".into(), kind: Kind::Folder }];
+    let survey = w.with(|s| s.survey(&w.ox(), &added, &Quiet)).unwrap();
+    let mine = survey.found.iter().find(|f| f.place == added[0]).unwrap();
+    assert!(mine.ticked && mine.bytes == 3);
+}
+
+#[test]
+fn damaged_notes_can_be_put_aside_but_not_those_of_a_newer_version() {
+    let w = World::new();
+    w.save(&roaming("Ox/a.sav"), "a");
+    w.back_up(&[folder(&roaming("Ox"))]).unwrap();
+    let notes = w.data().join("saves.json");
+    fs::write(&notes, r#"{"version": 99}"#).unwrap();
+    assert!(!w.with(|s| s.has_damaged_notes()));
+    w.with(|s| s.start_new_notes()).unwrap();
+    assert!(notes.exists());
+    fs::write(&notes, "{").unwrap();
+    assert!(w.with(|s| s.has_damaged_notes()) && w.with(|s| s.spot()).is_err());
+    w.with(|s| s.start_new_notes()).unwrap();
+    let kept = fs::read_dir(w.data()).unwrap().any(|e| e.unwrap().file_name().to_str().unwrap().contains("damaged"));
+    assert!(kept && w.with(|s| s.spot()).is_ok() && w.with(|s| s.backups(ID)).unwrap().all.len() == 1);
 }

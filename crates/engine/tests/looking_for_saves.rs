@@ -206,3 +206,10 @@ fn looking_can_be_stopped() {
     let e = w.roots().open().unwrap().collect(&[in_game(Kind::Folder, "")], &Stop).unwrap_err();
     assert_eq!(e.0, "stopped");
 }
+
+#[test]
+fn shared_folders_are_known_in_any_letter_case() {
+    let w = world();
+    w.prefix.save("Documents/my games/Ox/a.sav", "a").unwrap();
+    assert_eq!(w.candidates(), [(Kind::Folder, "Documents/my games/Ox".to_string())]);
+}

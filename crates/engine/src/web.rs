@@ -74,10 +74,15 @@ impl Lookups {
     }
 }
 
+/// Enough for the largest download on a slow line.
+const WHOLE: Duration = Duration::from_secs(600);
+
 /// Tries again when a weak connection drops.
 pub struct Web {
     tries: u32,
     connect: Duration,
+    /// For one try, with everything.
+    whole: Duration,
     off: bool,
     /// The user's switch, for pictures.
     lookups: Option<Lookups>,
@@ -91,7 +96,15 @@ pub struct Web {
 impl Web {
     /// For something the user is waiting for and wants to succeed.
     pub fn patient() -> Self {
-        Self { tries: 4, connect: Duration::from_secs(20), off: false, lookups: None, only: None, stand_in: None }
+        Self {
+            tries: 4,
+            connect: Duration::from_secs(20),
+            whole: WHOLE,
+            off: false,
+            lookups: None,
+            only: None,
+            stand_in: None,
+        }
     }
 
     /// For pictures, which can be fetched another time, or never while the user has turned that off or
@@ -107,11 +120,16 @@ impl Web {
         Self {
             tries: 2,
             connect: Duration::from_secs(8),
+            whole: WHOLE,
             off: std::env::var_os("MACHINECOVE_OFFLINE").is_some(),
             lookups: None,
             only: Some(places.iter().map(|p| (*p).to_string()).collect()),
             stand_in: stand_in.map(|port| format!("http://127.0.0.1:{port}/")),
         }
+    }
+
+    pub fn within(self, whole: Duration) -> Self {
+        Self { whole, ..self }
     }
 
     fn fetch(&self, url: &str, limit: u64, key: Option<&Key>) -> std::result::Result<Reply, Trouble> {
@@ -134,7 +152,7 @@ impl Web {
             .max_redirects(if self.only.is_some() { 0 } else { 10 })
             .timeout_connect(Some(self.connect))
             .timeout_recv_response(Some(Duration::from_secs(30)))
-            .timeout_global(Some(Duration::from_secs(600)))
+            .timeout_global(Some(self.whole))
             .user_agent("machinecove")
             .build()
             .into();

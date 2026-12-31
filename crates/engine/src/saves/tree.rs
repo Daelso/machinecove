@@ -155,7 +155,13 @@ impl Tree {
 
     /// Waits until everything on this drive is really on it.
     pub fn sync(&self) -> Result<()> {
-        Ok(rustix::fs::syncfs(&self.root)?)
+        rustix::fs::syncfs(&self.root)?;
+        // Programs that provide a drive, as some do for NTFS, write to the real one, which `syncfs` does not reach.
+        const FUSE: u64 = 0x6573_5546;
+        if rustix::fs::fstatfs(&self.root)?.f_type as u64 == FUSE {
+            rustix::fs::sync();
+        }
+        Ok(())
     }
 
     fn must_be_file(&self, path: &str) -> Result<()> {

@@ -5,7 +5,7 @@
 use machinecove_core::saves::{Kind, Place, Root};
 use machinecove_engine::control::Playing;
 use machinecove_engine::saves::look::Roots;
-use machinecove_engine::saves::restore::{Job, Restored, Settled, restore, settle};
+use machinecove_engine::saves::restore::{Job, Restored, Settled, give_up, restore, settle};
 use machinecove_engine::saves::store::{self, Backup, Order, Sort, Spot};
 use machinecove_engine::saves::{Step, Watch};
 use machinecove_engine::{Error, Result};
@@ -77,6 +77,7 @@ type Picture = BTreeMap<String, Option<String>>;
 struct World {
     dir: tempfile::TempDir,
     roots: Roots,
+    places: Vec<Place>,
     spot: Spot,
     playing: RefCell<Playing>,
     clock: Cell<u64>,
@@ -136,6 +137,7 @@ impl World {
         let mut w = Self {
             dir,
             roots,
+            places: places(),
             spot,
             playing: RefCell::new(Playing::No),
             clock: Cell::new(1_798_718_400),
@@ -159,12 +161,25 @@ impl World {
         w
     }
 
+    /// Other places, and nothing in them yet. The game may have been installed inside its Proton data.
+    fn with_places(places: Vec<Place>, is_nested: bool) -> Self {
+        let mut w = Self::new();
+        fs::remove_dir_all(w.dir.path()).unwrap();
+        let proton = w.top().join("drive_c");
+        let game = if is_nested { proton.join("Program Files/Ox") } else { w.top().join("Ox") };
+        fs::create_dir_all(&proton).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        w.roots = Roots { proton: Some(proton), game: Some(game) };
+        (w.places, w.then, w.now) = (places, Picture::new(), Picture::new());
+        w
+    }
+
     fn top(&self) -> PathBuf {
         self.dir.path().join("roots")
     }
 
     fn game(&self) -> PathBuf {
-        self.top().join("Ox")
+        self.roots.game.clone().unwrap()
     }
 
     fn time(&self) -> SystemTime {
@@ -174,11 +189,11 @@ impl World {
 
     fn back_up(&self, sort: Sort) -> Backup {
         let trees = self.roots.open().unwrap();
-        let haul = trees.collect(&places(), &Quiet).unwrap();
+        let haul = trees.collect(&self.places, &Quiet).unwrap();
         let order = Order {
             trees: &trees,
             haul: &haul,
-            places: &places(),
+            places: &self.places,
             app_id: 7,
             title: "Ox",
             account: 22,
@@ -198,8 +213,9 @@ impl World {
             account: 22,
             spot: &self.spot,
             own_spot: &self.spot,
+            spots: &[],
             journals: &journals,
-            agreed: &places(),
+            agreed: &self.places,
             playing: &|| *self.playing.borrow(),
             free: &|_| Ok(u64::MAX),
             now: self.time(),
@@ -694,4 +710,247 @@ fn two_spellings_of_a_folder_survive_a_backup_and_a_restore() {
     fs::remove_dir_all(w.game().join("Saves/two")).unwrap();
     w.restore(&Quiet).unwrap();
     assert_eq!(picture(&w.top()), w.then);
+}
+
+fn folder(root: Root, path: &str) -> Place {
+    Place { root, path: path.into(), kind: Kind::Folder }
+}
+
+fn work_folder(w: &World) -> PathBuf {
+    let all = fs::read_dir(w.game()).unwrap().map(|e| e.unwrap().path());
+    all.into_iter().find(|p| p.to_str().unwrap().contains(".machinecove-restore-")).unwrap()
+}
+
+#[test]
+fn a_game_that_starts_while_saves_are_put_back_loses_nothing() {
+    /// Starts the game at a step of putting back, and lets it write over a file that the restore had put there.
+    struct Plays<'a> {
+        w: &'a World,
+        at: u32,
+        now: Cell<u32>,
+        fails: bool,
+    }
+    impl Watch for Plays<'_> {
+        fn step(&self, step: Step) -> Result<()> {
+            let saves = || fs::read_dir(self.w.game().join("Saves")).unwrap().count();
+            if self.fails && step == Step::Swapping && self.w.game().join("Saves/same.sav").exists() && saves() > 6 {
+                return Err(Error::new("a pretend failure"));
+            }
+            if step == Step::PuttingBack && self.now.replace(self.now.get() + 1) == self.at {
+                *self.w.playing.borrow_mut() = Playing::Yes;
+                self.w.write("Saves/changed.sav", "played meanwhile");
+            }
+            Ok(())
+        }
+    }
+    for fails in [true, false] {
+        let steps = for_every_step(|at| {
+            let w = if fails { World::new() } else { swapped_until(14) };
+            let plays = Plays { w: &w, at, now: Cell::new(0), fails };
+            if fails {
+                assert!(w.restore(&plays).is_err());
+            } else {
+                let _ = w.settle(&plays);
+            }
+            let when = format!("played at {at}, fails: {fails}");
+            let has_played = plays.now.get() > at;
+            let more: &[&str] = if has_played { &["played meanwhile"] } else { &[] };
+            w.assert_nothing_is_lost(more, &when);
+            *w.playing.borrow_mut() = Playing::No;
+            // What was put back before the game wrote to it counts as played on.
+            w.settle(&Quiet).unwrap();
+            w.assert_nothing_is_lost(more, &when);
+            assert!(!w.journal(), "{when}");
+            has_played
+        });
+        assert!(steps > 15, "{steps}");
+    }
+}
+
+#[test]
+fn a_game_that_runs_before_anything_was_put_back_is_waited_for() {
+    struct Starts<'a>(&'a World);
+    impl Watch for Starts<'_> {
+        fn step(&self, step: Step) -> Result<()> {
+            if step == Step::PuttingBack {
+                *self.0.playing.borrow_mut() = Playing::Yes;
+            }
+            Ok(())
+        }
+    }
+    let w = swapped_until(14);
+    let before = picture(&w.game().join("Saves"));
+    assert!(matches!(w.settle(&Starts(&w)).unwrap(), Settled::Waiting(_)));
+    assert_eq!(picture(&w.game().join("Saves")), before);
+    *w.playing.borrow_mut() = Playing::No;
+    assert!(matches!(w.settle(&Quiet).unwrap(), Settled::PutBack { .. }));
+    w.assert_old_or_new("afterwards");
+}
+
+#[test]
+fn an_empty_save_folder_elsewhere_does_not_stop_putting_back() {
+    let mut w = World::with_places(vec![folder(Root::Proton, "users/a"), folder(Root::Game, "Saves")], false);
+    let save = w.top().join("drive_c/users/a/x");
+    fs::create_dir(w.game().join("Saves")).unwrap();
+    write(&save, "then").unwrap();
+    w.backup = w.back_up(Sort::Own);
+    write(&save, "now").unwrap();
+    let before = picture(&w.top());
+    struct Fails(Cell<u32>);
+    impl Watch for Fails {
+        fn step(&self, step: Step) -> Result<()> {
+            if step == Step::Swapping && self.0.replace(self.0.get() + 1) == 2 {
+                return Err(Error::new("a pretend failure"));
+            }
+            Ok(())
+        }
+    }
+    assert!(w.restore(&Fails(Cell::new(0))).is_err());
+    assert_eq!(picture(&w.top()), before);
+    assert_eq!(w.settle(&Quiet).unwrap(), Settled::Nothing);
+}
+
+/// The restore counts, but what was moved aside is still there, because the game was started.
+fn not_cleaned_up() -> (World, PathBuf) {
+    struct Starts<'a>(&'a World);
+    impl Watch for Starts<'_> {
+        fn step(&self, step: Step) -> Result<()> {
+            if step == Step::Swapping {
+                *self.0.playing.borrow_mut() = Playing::Yes;
+            }
+            Ok(())
+        }
+    }
+    let w = World::new();
+    let done = w.restore(&Starts(&w)).unwrap();
+    assert!(!done.is_clean);
+    *w.playing.borrow_mut() = Playing::No;
+    (w, done.safety.unwrap())
+}
+
+#[test]
+fn a_lost_safety_copy_is_made_again_from_what_was_moved_aside() {
+    for text in [None, Some("damaged")] {
+        let (w, safety) = not_cleaned_up();
+        match text {
+            None => fs::remove_file(&safety).unwrap(),
+            Some(text) => fs::write(&safety, text).unwrap(),
+        }
+        let Settled::Finished { found } = w.settle(&Quiet).unwrap() else { panic!() };
+        let _ = fs::remove_file(&safety);
+        assert!(found.is_some() && !w.journal());
+        w.assert_nothing_is_lost(&[], "afterwards");
+        assert_eq!(picture(&w.top()), w.then);
+    }
+}
+
+#[test]
+fn a_restored_safety_copy_is_not_dropped_as_too_old() {
+    let w = World::new();
+    for n in 0..5 {
+        w.restore(&Quiet).unwrap();
+        w.write("Saves/changed.sav", &format!("played {n}"));
+    }
+    let all = w.spot.list(7).unwrap();
+    let oldest = &all.iter().rfind(|b| b.sort == Sort::Safety).unwrap().file;
+    w.with_job(|job| restore(job, oldest, &Quiet)).unwrap();
+    assert!(oldest.exists());
+}
+
+#[test]
+fn saves_that_cannot_be_put_back_yet_are_copied_only_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = half_swapped();
+    w.write("Saves/new.sav", "played");
+    let may = |mode| fs::set_permissions(w.game().join("Saves"), fs::Permissions::from_mode(mode)).unwrap();
+    may(0o555);
+    for _ in 0..3 {
+        assert!(w.settle(&Quiet).is_err());
+    }
+    let found = || w.spot.list(7).unwrap().iter().filter(|b| b.sort == Sort::Found).count();
+    assert_eq!(found(), 1);
+    may(0o755);
+    let Settled::PutBack { found: Some(_) } = w.settle(&Quiet).unwrap() else { panic!("the user should hear of it") };
+    assert_eq!(found(), 1);
+    w.assert_old_or_new("afterwards");
+    w.assert_nothing_is_lost(&["played"], "afterwards");
+}
+
+#[test]
+fn a_game_installed_inside_its_proton_data_can_be_restored() {
+    let ours = "Program Files/Ox";
+    for places in [
+        vec![folder(Root::Proton, ours), folder(Root::Game, "Saves")],
+        vec![folder(Root::Proton, ours)],
+        vec![folder(Root::Proton, "Program Files/Ox/Saves"), folder(Root::Game, "Saves")],
+        vec![folder(Root::Proton, ours), folder(Root::Game, "")],
+    ] {
+        let mut w = World::with_places(places, true);
+        w.write("Saves/x", "then");
+        w.write("ox.exe", "program");
+        w.backup = w.back_up(Sort::Own);
+        w.then = picture(&w.top());
+        w.write("Saves/x", "now");
+        w.write("Saves/y", "now too");
+        w.now = picture(&w.top());
+        w.restore(&Quiet).unwrap();
+        assert_eq!(picture(&w.top()), w.then, "{:?}", w.places);
+        w.assert_nothing_is_lost(&[], "afterwards");
+    }
+}
+
+#[test]
+fn a_restore_that_can_never_be_finished_can_be_left_as_it_is() {
+    // The game was deleted and installed again, before and after the restore counted.
+    for w in [half_swapped(), not_cleaned_up().0] {
+        fs::remove_dir_all(w.game()).unwrap();
+        w.write("ox.exe", "program");
+        w.write("Saves/new.sav", "played since");
+        let there = picture(&w.top());
+        let Settled::Waiting(why) = w.settle(&Quiet).unwrap() else { panic!() };
+        assert!(why.contains("not in"), "{why}");
+        let kept = w.with_job(give_up).unwrap().unwrap();
+        assert_eq!(picture(&w.top()), there, "nothing is touched");
+        assert!(!w.journal());
+        let listed = w.spot.list(7).unwrap();
+        assert!(listed.iter().any(|b| b.file == kept && b.sort == Sort::Own), "{listed:?}");
+        w.assert_nothing_is_lost(&["played since"], "afterwards");
+    }
+    // Notes that cannot be read are no reason to be stuck either.
+    let w = half_swapped();
+    fs::write(w.dir.path().join("data/restores/7.json"), "{").unwrap();
+    let there = picture(&w.top());
+    assert_eq!(w.with_job(give_up).unwrap(), None);
+    assert!(!w.journal() && picture(&w.top()) == there);
+}
+
+#[test]
+fn a_safety_copy_on_a_card_with_another_path_is_found() {
+    let mut w = World::new();
+    let card = w.dir.path().join("media/card");
+    fs::create_dir_all(&card).unwrap();
+    w.spot = Spot::choose(&card).unwrap();
+    w.backup = w.back_up(Sort::Own);
+    fs::remove_file(w.game().join("Saves/same.sav")).unwrap();
+    let before = picture(&w.top());
+    struct Middle(Cell<u32>);
+    impl Watch for Middle {
+        fn step(&self, step: Step) -> Result<()> {
+            if step == Step::Swapping && self.0.replace(self.0.get() + 1) == 7 {
+                panic_any(Dead);
+            }
+            Ok(())
+        }
+    }
+    hush();
+    assert!(catch_unwind(AssertUnwindSafe(|| w.restore(&Middle(Cell::new(0))))).is_err());
+    for file in fs::read_dir(work_folder(&w).join("out")).unwrap() {
+        fs::remove_file(file.unwrap().path()).unwrap();
+    }
+    fs::rename(&card, w.dir.path().join("media/card1")).unwrap();
+    let moved = w.spot.found_again(&w.dir.path().join("media")).unwrap();
+    let own = Spot::own(&w.dir.path().join("data"));
+    let done = w.with_job(|job| settle(&Job { spot: &own, own_spot: &own, spots: &[moved], ..*job }, &Quiet)).unwrap();
+    assert!(matches!(done, Settled::PutBack { .. }), "{done:?}");
+    assert_eq!(picture(&w.top()), before);
 }

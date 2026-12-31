@@ -47,7 +47,8 @@ fn file(data: &Path) -> PathBuf {
 
 /// The way to the site with the list, and to no other.
 pub fn web() -> Web {
-    Web::only(&[SITE])
+    // It is small, and the user waits for it.
+    Web::only(&[SITE]).within(Duration::from_secs(120))
 }
 
 /// Fetches the list. The old one stays unless the new one is complete.

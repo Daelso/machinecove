@@ -47,7 +47,7 @@ pub trait Watch {
     fn step(&self, step: Step) -> Result<()>;
 }
 
-/// Lies in a game's folder while saves are being restored. It never counts as a save.
+/// Lies in a game's folder while saves are being restored. It never counts as a save, wherever it is.
 const WORK_FOLDER: &str = ".machinecove-restore-";
 
 const VERSION: u32 = 1;
@@ -95,8 +95,6 @@ pub struct Survey {
     /// Those that are ticked first.
     pub found: Vec<Found>,
     pub registry: Registry,
-    /// Links and the like in the ticked places, which are left out.
-    pub skipped: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,12 +135,14 @@ pub struct Found {
     pub ticked: bool,
     /// It was not there when the user last chose.
     pub is_new: bool,
+    /// Links and the like in it, which are left out.
+    pub skipped: Vec<(Root, String)>,
 }
 
 impl Found {
     fn new(place: Place, haul: &Haul) -> Self {
         let (files, bytes, newest) = (haul.files.len(), haul.bytes(), haul.newest());
-        Self { place, files, bytes, newest, ticked: false, is_new: false }
+        Self { place, files, bytes, newest, ticked: false, is_new: false, skipped: haul.skipped.clone() }
     }
 
     /// Unusual enough to ask whether this is the right folder.
@@ -293,8 +293,8 @@ impl Saves<'_> {
         Roots::find(self.steam, game.app_id, &game.place)
     }
 
-    /// Looks for saves. Changes nothing.
-    pub fn survey(&self, game: &Subject, watch: &dyn Watch) -> Result<Survey> {
+    /// Looks for saves, also in places that the user added. Changes nothing.
+    pub fn survey(&self, game: &Subject, added: &[Place], watch: &dyn Watch) -> Result<Survey> {
         let trees = self.roots(game).open()?;
         // Without a list that can be read, the user can still choose.
         let list = List::load(self.data).ok().flatten();
@@ -312,6 +312,11 @@ impl Saves<'_> {
         let mut found: Vec<Found> = Vec::new();
         for place in remembered.iter().flat_map(|c| &c.places) {
             found.push(Found { ticked: true, ..look(place)?.0 });
+        }
+        for place in added {
+            if !found.iter().any(|f| f.place == *place) {
+                found.push(Found { ticked: true, ..look(place)?.0 });
+            }
         }
         for place in entry.iter().flat_map(|e| &e.places) {
             if !found.iter().any(|f| f.place == *place) {
@@ -351,9 +356,7 @@ impl Saves<'_> {
             Some(e) if e.registry => Registry::Too,
             _ => Registry::Nothing,
         };
-        let ticked: Vec<Place> = found.iter().filter(|f| f.ticked).map(|f| f.place.clone()).collect();
-        let skipped = trees.collect(&ticked, watch)?.skipped.len();
-        Ok(Survey { basis, found, registry, skipped })
+        Ok(Survey { basis, found, registry })
     }
 
     /// What is in a folder that the user chose.
@@ -468,7 +471,8 @@ impl Saves<'_> {
             free: self.free,
         };
         let backup = store::make(&spot, &order, &StillClosed { playing: &playing, was_asked: Cell::default(), watch })?;
-        self.remember(game, places, &trees)?;
+        // The backup is made, whatever becomes of this. At worst, the user has to choose again next time.
+        let _ = self.remember(game, places, &trees);
         Ok(backup)
     }
 
@@ -512,13 +516,14 @@ impl Saves<'_> {
         {
             familiar.extend(entry.places.iter().cloned());
         }
-        let spot = self.spot()?;
+        // If the chosen drive is missing, the copy can only go to this machine's own.
+        let spot = Some(self.spot()?).filter(Spot::is_there).unwrap_or_else(|| Spot::own(self.data));
         Ok(Comparison {
             files: haul.files.len(),
             bytes: haul.bytes(),
             newest: haul.newest(),
             is_newer: haul.newest() > details.newest(),
-            surplus: if haul.files.is_empty() || !spot.is_there() {
+            surplus: if haul.files.is_empty() {
                 Vec::new()
             } else {
                 spot.surplus(game.app_id, 1)?.into_iter().filter(|f| *f != backup.file).collect()
@@ -527,12 +532,13 @@ impl Saves<'_> {
         })
     }
 
-    /// `agreed` are the places of the backup, as the user was shown them.
+    /// `agreed` are the places of the backup, and `seen` is what is there now, both as the user was shown them.
     pub fn restore(
         &self,
         game: &Subject,
         backup: &Backup,
         agreed: &[Place],
+        seen: &Comparison,
         here_this_once: bool,
         watch: &dyn Watch,
     ) -> Tried<Restored> {
@@ -541,9 +547,14 @@ impl Saves<'_> {
         self.settle_first(game, watch)?;
         let spot = self.spot_or(here_this_once)?;
         let roots = self.roots(game);
+        let there = roots.open()?.collect(agreed, watch)?;
+        if (there.files.len(), there.bytes(), there.newest()) != (seen.files, seen.bytes, seen.newest) {
+            return Err(Error::new("The saves changed since you looked at them. Look again, and then decide.").into());
+        }
         let done = self.with_job(game, &roots, &spot, agreed, |job| restore::restore(job, &backup.file, watch))?;
         if !notes.games.contains_key(&game.app_id) {
-            self.remember(game, agreed, &roots.open()?)?;
+            // The saves are in place, whatever becomes of this.
+            let _ = roots.open().and_then(|trees| self.remember(game, agreed, &trees));
         }
         Ok(done)
     }
@@ -563,6 +574,13 @@ impl Saves<'_> {
             account: game.account,
             spot,
             own_spot: &Spot::own(self.data),
+            spots: &self
+                .notes()
+                .unwrap_or_default()
+                .spots
+                .iter()
+                .filter_map(|s| s.found_again(self.media))
+                .collect::<Vec<_>>(),
             journals: &self.journals(),
             agreed,
             playing: &|| (self.playing)(game.app_id),
@@ -578,6 +596,34 @@ impl Saves<'_> {
 
     fn settle(&self, game: &Subject, watch: &dyn Watch) -> Result<Settled> {
         self.with_job(game, &self.roots(game), &self.spot()?, &[], |job| restore::settle(job, watch))
+    }
+
+    /// Leaves the unfinished restore of this game as it is. No save is changed. Gives the copy from before the restore.
+    pub fn give_up(&self, app_id: u32) -> Result<Option<PathBuf>> {
+        let _lock = self.lock()?;
+        let game = unknown(app_id, String::new());
+        self.with_job(&game, &Roots { proton: None, game: None }, &Spot::own(self.data), &[], restore::give_up)
+    }
+
+    /// Whether the notes are there and make no sense. Those of a newer version do.
+    pub fn has_damaged_notes(&self) -> bool {
+        let bytes = files::read(&self.notes_file()).ok().flatten();
+        let is_newer = |b: &[u8]| {
+            let notes = serde_json::from_slice::<serde_json::Value>(b).unwrap_or_default();
+            notes.get("version").and_then(serde_json::Value::as_u64).is_some_and(|v| v > VERSION.into())
+        };
+        bytes.is_some_and(|b| serde_json::from_slice::<Notes>(&b).is_err() && !is_newer(&b))
+    }
+
+    /// Puts damaged notes aside. The backups stay. Those on another drive are found again once it is chosen.
+    pub fn start_new_notes(&self) -> Result<()> {
+        let _lock = self.lock()?;
+        let (old, aside) =
+            (self.notes_file(), self.data.join(format!("saves-damaged-{}.json", store::seconds(self.now))));
+        if !self.has_damaged_notes() {
+            return Ok(());
+        }
+        std::fs::rename(&old, &aside).map_err(|e| Error::at(&old, in_words(&e)))
     }
 
     fn settle_first(&self, game: &Subject, watch: &dyn Watch) -> Result<()> {
@@ -604,8 +650,7 @@ impl Saves<'_> {
         }
         let _lock = self.lock()?;
         let settle = |(app_id, title): (u32, String)| {
-            let unknown = Subject { app_id, title: title.clone(), place: PathBuf::new(), store: None, account: 0 };
-            let game = find(app_id).unwrap_or(unknown);
+            let game = find(app_id).unwrap_or_else(|| unknown(app_id, title.clone()));
             let title = if title.is_empty() { game.title.clone() } else { title };
             (title, self.settle(&game, watch))
         };
@@ -636,6 +681,11 @@ impl Saves<'_> {
         self.must_be_free(app_id, backup)?;
         store::delete(backup)
     }
+}
+
+/// A game that MachineCove does not have in its list any more.
+fn unknown(app_id: u32, title: String) -> Subject {
+    Subject { app_id, title, place: PathBuf::new(), store: None, account: 0 }
 }
 
 /// A place for everything below a folder that the user chose.

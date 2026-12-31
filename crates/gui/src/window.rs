@@ -7,10 +7,9 @@ use crate::intro::{self, Stop};
 use crate::menu::{self, Act, Page, Sheet};
 use crate::pad::Action;
 use crate::picker::{About, Does, Picker};
-use crate::saves::{Do, SavesAsk, SavesNews, SavesPage};
+use crate::saves::{self, Do, SavesAsk, SavesNews, SavesPage};
 use crate::session::{Ask, Entry, News, Session, State, View};
 use crate::ui::{App, Heading, Pic, Row, Tile};
-use machinecove_core::saves::Place;
 use machinecove_engine::art::painted;
 use machinecove_engine::settings::Settings;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Timer, VecModel};
@@ -57,6 +56,8 @@ pub struct Window {
     /// The open pages of the panel, each with its chosen row.
     pages: Vec<(Page, usize)>,
     sheet: Sheet,
+    /// The page that it is of.
+    shown: Option<Page>,
     typing: Option<Typing>,
     looking: bool,
     /// The view does not yet show what is in the folders.
@@ -106,6 +107,7 @@ impl Window {
             asked: HashSet::new(),
             pages: Vec::new(),
             sheet: Sheet { title: String::new(), text: String::new(), rows: Vec::new() },
+            shown: None,
             typing: None,
             looking: false,
             behind: false,
@@ -236,10 +238,7 @@ impl Window {
         if page == Page::Intro(Stop::Ready) {
             self.save_introduced();
         }
-        if let Page::Game(key) = &page {
-            // Backups may have come or gone since the last time.
-            self.view.saves.forget(key);
-        }
+        self.view.saves.refresh(&page);
         self.pages.push((page, 0));
         self.show_sheet();
     }
@@ -329,7 +328,7 @@ impl Window {
             }
             Act::Saves(Do::Tick(key, place)) => {
                 self.view.saves.tick(&key, &place);
-                self.follow(&place);
+                self.show_sheet();
             }
             Act::Saves(Do::Add(key, place)) => {
                 let choose = |p: &Page| matches!(p, Page::Saves(SavesPage::Choose(_)));
@@ -356,15 +355,6 @@ impl Window {
         self.busy = ask.busy().map(Into::into);
         self.show_sheet();
         self.session.ask(Ask::Saves(ask));
-    }
-
-    /// Keeps the lamp on the row of this place when a row above it came or went.
-    fn follow(&mut self, place: &Place) {
-        self.show_sheet();
-        let is_it = |act: &Act| matches!(act, Act::Saves(Do::Tick(_, p)) if p == place);
-        if let Some(row) = self.sheet.rows.iter().position(|r| is_it(&r.act)) {
-            self.point(row);
-        }
     }
 
     fn title_of(&self, key: &str) -> Option<String> {
@@ -688,12 +678,16 @@ impl Window {
         (self.view.looking, self.view.keyboard) = (self.behind, app.get_keyboard());
         self.view.now = jiff::Zoned::now();
         if let Some(text) = &self.busy {
-            self.sheet = Sheet { title: text.clone(), text: String::new(), rows: Vec::new() };
+            (self.sheet, self.shown) = (Sheet { title: text.clone(), text: String::new(), rows: Vec::new() }, None);
         } else {
             // A page about a game that is gone closes by itself.
             while let Some((page, at)) = self.pages.last_mut() {
                 if let Some(sheet) = menu::sheet(page, &self.view) {
                     *at = (*at).min(sheet.rows.len().saturating_sub(1));
+                    if matches!(page, Page::Saves(_)) && self.shown.as_ref() == Some(page) {
+                        *at = saves::lamp(&self.sheet, *at, &sheet);
+                    }
+                    self.shown = Some(page.clone());
                     self.sheet = sheet;
                     break;
                 }
@@ -804,9 +798,9 @@ impl Window {
         match news {
             SavesNews::Done { key, title, text, worked } => {
                 (self.busy, self.can_stop) = (None, false);
-                match &key {
-                    Some(key) => self.view.saves.forget(key),
-                    None => self.view.saves.forget_all(),
+                self.view.saves.look_again();
+                if let Some(key) = &key {
+                    self.view.saves.forget(key);
                 }
                 if worked {
                     // What the open pages were about has changed, up to the one that stays true.

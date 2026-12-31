@@ -270,6 +270,19 @@ fn backups_with_hostile_contents_are_refused() {
     tampered(&w, &|d| d["files"][0]["size"] = json!(2), None);
     tampered(&w, &|d| d["files"][0]["sha256"] = json!("00"), None);
     tampered(&w, &|d| d["version"] = json!(2), None);
+    // A folder that would be hidden from everything here, and more places than there can be time for.
+    let hidden = "Saves/.machinecove-restore-x/f.sav";
+    tampered(&w, &|d| d["files"][0]["path"] = json!(hidden), Some((&format!("saves/game/{hidden}"), "")));
+    tampered(
+        &w,
+        &|d| {
+            d["places"]
+                .as_array_mut()
+                .unwrap()
+                .extend((0..500).map(|i| json!({"root": "game", "path": format!("p{i}"), "kind": "folder"})))
+        },
+        None,
+    );
     // The same file twice, a file that is also a folder, one too few and one too many.
     tampered(&w, &|d| d["files"][1] = d["files"][0].clone(), None);
     tampered(&w, &|d| d["folders"][0][1] = json!("Saves/one.sav"), None);
@@ -377,9 +390,9 @@ fn only_old_safety_copies_are_dropped() {
     assert_eq!(kept.sort, Sort::Own);
     assert!(kept.file.exists() && !safety[0].file.exists() && kept.file != own.file);
     assert_eq!(w.spot.surplus(7, 0).unwrap(), [safety[1].file.clone()]);
-    w.spot.prune(7, &safety[1].file);
+    w.spot.prune(7, &[&safety[1].file]);
     assert!(safety[1].file.exists(), "the one just made is never dropped");
-    w.spot.prune(7, &safety[6].file);
+    w.spot.prune(7, &[&safety[6].file]);
     assert!(!safety[1].file.exists() && safety[2].file.exists() && found.file.exists() && own.file.exists());
     store::delete(&own).unwrap();
     assert!(!own.file.exists());

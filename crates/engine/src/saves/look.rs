@@ -107,10 +107,24 @@ impl Trees {
         }
     }
 
+    /// The path of the other folder in this one, if a game was installed inside its Proton data.
+    fn inner(&self, root: Root) -> Option<(Root, String)> {
+        let other = if root == Root::Proton { Root::Game } else { Root::Proton };
+        let path = self.tree(other)?.path().strip_prefix(self.tree(root)?.path()).ok()?.to_str()?;
+        Some((other, format!("{path}/"))).filter(|_| !path.is_empty())
+    }
+
     /// Every file in these places, each once.
     pub fn collect(&self, places: &[Place], watch: &dyn Watch) -> Result<Haul> {
         let mut haul = Haul::default();
         for root in [Root::Proton, Root::Game] {
+            // What both folders lead to belongs to the inner one.
+            let inner = self.inner(root);
+            let is_theirs = |path: &str, test: &dyn Fn(&Place, &str) -> bool| {
+                let below =
+                    inner.as_ref().and_then(|(other, folder)| Some((*other, path.strip_prefix(folder.as_str())?)));
+                below.is_some_and(|(other, path)| places.iter().any(|p| p.root == other && test(p, path)))
+            };
             let places: Vec<&Place> = places.iter().filter(|p| p.root == root).collect();
             let Some(tree) = self.tree(root).filter(|_| !places.is_empty()) else { continue };
             let mut open = vec![String::new()];
@@ -119,7 +133,7 @@ impl Trees {
                 for entry in list(tree, &folder)? {
                     let path = below(&folder, &entry.name);
                     let any = |test: &dyn Fn(&Place) -> bool| places.iter().any(|p| test(p));
-                    let is_wanted = any(&|p| p.covers(&path));
+                    let is_wanted = any(&|p| p.covers(&path)) && !is_theirs(&path, &|p, at| p.covers(at));
                     match entry.what {
                         What::File if is_wanted => haul.files.push(Item {
                             root,
@@ -131,7 +145,7 @@ impl Trees {
                             elsewhere: None,
                         }),
                         What::Folder if any(&|p| p.may_hold(&path)) => {
-                            if any(&|p| p.has_folder(&path)) {
+                            if any(&|p| p.has_folder(&path)) && !is_theirs(&path, &|p, at| p.has_folder(at)) {
                                 haul.folders.push((root, path.clone()));
                             }
                             open.push(path);
@@ -161,10 +175,8 @@ impl Trees {
         let Some(tree) = &self.proton else { return Ok(Vec::new()) };
         let place = |path: String, kind| Place { root: Root::Proton, path, kind };
         let mut found = Vec::new();
-        for shared in SHARED {
-            if !matches!(tree.stat(shared), Ok(Some(e)) if e.what == What::Folder) {
-                continue;
-            }
+        for shared in SHARED.iter().flat_map(|path| spellings(tree, path)) {
+            let shared = shared.as_str();
             let inside = list(tree, shared)?;
             let mut own = inside.iter().filter(|e| !NOT_OF_GAMES.contains(&e.name.to_lowercase().as_str())).peekable();
             let has_loose = own.clone().any(|e| e.what == What::File);
@@ -190,9 +202,21 @@ impl Trees {
     }
 }
 
+/// The folders with this path here, in capital or small letters. The first program that makes one decides.
+fn spellings(tree: &Tree, path: &str) -> Vec<String> {
+    path.split('/').fold(vec![String::new()], |above, name| {
+        let fits = |e: &Entry| e.what == What::Folder && e.name.eq_ignore_ascii_case(name);
+        let inside = |folder: &String| {
+            let all = list(tree, folder).unwrap_or_default().into_iter().filter(fits);
+            all.map(|e| below(folder, &e.name)).collect::<Vec<_>>()
+        };
+        above.iter().flat_map(inside).collect()
+    })
+}
+
 fn list(tree: &Tree, folder: &str) -> Result<Vec<Entry>> {
     let mut all = tree.list(folder).map_err(|e| Error::at(&tree.path().join(folder), in_words(&e)))?;
-    all.retain(|e| !folder.is_empty() || !e.name.starts_with(WORK_FOLDER));
+    all.retain(|e| !e.name.starts_with(WORK_FOLDER));
     Ok(all)
 }
 

@@ -5,13 +5,14 @@
 
 use super::look::{Haul, Item, Trees, in_words};
 use super::tree::{Tree, What};
-use super::{Step, Watch};
+use super::{Step, WORK_FOLDER, Watch};
 use crate::{Error, Result};
 use machinecove_core::names::is_unsafe_to_show;
 use machinecove_core::saves::{Place, Root, is_safe_path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -22,8 +23,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const VERSION: u32 = 1;
 const DETAILS: &str = "details.json";
-/// More than the description of any real backup.
-const MOST_DETAILS: u64 = 256 * 1024 * 1024;
+/// More than any real backup needs: the size of its description, its places, and the length of a path.
+const MOST_DETAILS: u64 = 64 * 1024 * 1024;
+const MOST_PLACES: usize = 200;
+const LONGEST_PATH: usize = 4096;
 /// Left free on every drive.
 pub const RESERVE: u64 = 64 * 1024 * 1024;
 /// How many copies made before a restore are kept for each game.
@@ -233,11 +236,17 @@ impl Spot {
         Ok(safety.skip(SAFETY_COPIES.saturating_sub(more)).map(|b| b.file).collect())
     }
 
-    /// Drops old safety copies, but not this one. Failing to is harmless.
-    pub fn prune(&self, app_id: u32, except: &Path) {
-        for file in self.surplus(app_id, 0).unwrap_or_default().iter().filter(|f| *f != except) {
+    /// Drops old safety copies, but not these. Failing to is harmless.
+    pub fn prune(&self, app_id: u32, except: &[&Path]) {
+        for file in self.surplus(app_id, 0).unwrap_or_default().iter().filter(|f| !except.contains(&f.as_path())) {
             let _ = fs::remove_file(file);
         }
+    }
+
+    /// The backup of this game with this file name.
+    pub(super) fn find(&self, app_id: u32, name: &OsStr) -> Option<PathBuf> {
+        let folder = if self.is_there() { self.folder_of(app_id)? } else { return None };
+        Some(folder.join(name)).filter(|f| f.is_file())
     }
 
     fn folder_of(&self, app_id: u32) -> Option<PathBuf> {
@@ -386,7 +395,7 @@ pub fn make(spot: &Spot, order: &Order, watch: &dyn Watch) -> Result<Backup> {
             shelf.remove(&old.name).map_err(failed)?;
         }
     }
-    let made = order.now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let made = seconds(order.now);
     let stamp = i64::try_from(made).ok().and_then(|s| jiff::Timestamp::from_second(s).ok()).unwrap_or_default();
     let base = format!("{}{}", stamp.strftime("%Y-%m-%d-%H%M%S"), order.sort.ending());
     let unfinished = format!("{UNFINISHED}{base}.zip");
@@ -446,7 +455,10 @@ fn fill(shelf: &Tree, name: &str, made: u64, order: &Order, watch: &dyn Watch) -
     zip.start_file(DETAILS, options).map_err(|e| failed(e.into()))?;
     zip.write_all(&details).map_err(failed)?;
     let file = zip.finish().map_err(|e| failed(e.into()))?.into_inner().map_err(|e| failed(e.into_error()))?;
-    file.sync_all().map_err(failed)
+    file.sync_all().map_err(failed)?;
+    // It is read back to see whether the drive kept it, so it must not come from memory. Not every drive can do that.
+    let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed);
+    Ok(())
 }
 
 /// Reads one of the saves in pieces, and says what was in it. Fails if it changed since it was found.
@@ -488,6 +500,10 @@ fn in_pieces(
             Err(e) => return Err(unread(e)),
         }
     }
+}
+
+pub(super) fn seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
 fn since_1970(time: SystemTime) -> (i64, u32) {
@@ -547,7 +563,11 @@ fn is_sound(details: &Details) -> bool {
         let mut above = path.match_indices('/').filter_map(|(i, _)| path.get(..i));
         above.any(|a| files.contains(&(*root, a)))
     };
-    details.places.iter().all(is_place)
+    let paths = files.iter().chain(&folders).map(|(_, p)| *p).chain(details.places.iter().map(|p| p.path.as_str()));
+    // Before the rest, which takes long if there are very many.
+    details.places.len() <= MOST_PLACES
+        && paths.clone().all(|p| p.len() <= LONGEST_PATH && !p.split('/').any(|n| n.starts_with(WORK_FOLDER)))
+        && details.places.iter().all(is_place)
         && files.len() == details.files.len()
         && folders.len() == details.folders.len()
         && files.iter().all(|(root, path)| is_safe_path(path) && belongs(*root, &|p| p.covers(path)))

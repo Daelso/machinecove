@@ -2,7 +2,7 @@
 //! hears [`News`].
 
 use crate::covers::Source;
-use crate::saves::{self, General, SavesAsk, SavesNews, SavesView};
+use crate::saves::{self, General, NoGeneral, SavesAsk, SavesNews, SavesView};
 use machinecove_core::detect::Verdict;
 use machinecove_core::shortcuts::{Field, Shortcuts};
 use machinecove_engine::album::Album;
@@ -554,7 +554,14 @@ impl Core {
         })
     }
 
-    fn general(&mut self) -> Result<General> {
+    fn general(&mut self) -> std::result::Result<General, NoGeneral> {
+        self.look_up_general().map_err(|e| {
+            let has_damaged_notes = self.with_saves(|saves, _| Ok(saves.has_damaged_notes())).unwrap_or_default();
+            NoGeneral { why: e.to_string(), has_damaged_notes }
+        })
+    }
+
+    fn look_up_general(&mut self) -> Result<General> {
         let keys = Library::load(&cove::library(&self.data))?.games;
         self.with_saves(|saves, _| {
             let key = |id: u32| keys.iter().find(|g| g.app_id == id).map(|g| g.place.to_string_lossy().into_owned());
@@ -585,23 +592,19 @@ impl Core {
         // The game it was about, the heading and the text.
         let result: std::result::Result<(Option<String>, &str, String), SavesTrouble> = match ask {
             SavesAsk::General => {
-                match self.general() {
-                    Ok(general) => say(SavesNews::General(general)),
-                    Err(e) => news(News::Note { title: "That did not work".into(), text: e.to_string() }),
-                }
-                return;
+                return say(SavesNews::General(self.general()));
             }
             SavesAsk::Shelf(key) => {
                 let shelf = self.with_game(&key, |saves, game| saves.backups(game.app_id));
                 return say(SavesNews::Shelf(key, shelf.map_err(words)));
             }
-            SavesAsk::Survey(key) => {
-                let survey = self.with_game(&key, |saves, game| saves.survey(game, &Silent));
+            SavesAsk::Survey(key, added) => {
+                let survey = self.with_game(&key, |saves, game| saves.survey(game, &added, &Silent));
                 return say(SavesNews::Survey(key, survey.map_err(words)));
             }
             SavesAsk::Folders(key, root, path) => {
                 let inside = self.with_game(&key, |saves, game| saves.folders(game, root, &path));
-                return say(SavesNews::Folders(key, root, path, inside.unwrap_or_default()));
+                return say(SavesNews::Folders(key, root, path, inside.map_err(words)));
             }
             SavesAsk::Compare(key, file) => {
                 let compared =
@@ -621,20 +624,17 @@ impl Core {
                 .map(|backup| {
                     let (files, bytes) = backup.details.as_ref().map_or((0, 0), |d| (d.files.len(), d.bytes()));
                     let size = size_in_words(bytes);
-                    let folder = backup.file.parent().unwrap_or(&backup.file).display();
-                    (
-                        Some(key),
-                        "Backed up",
-                        format!(
-                            "{}, {size}, read back and checked.\n\nIt is in {folder}.",
-                            saves::count(files, "file")
-                        ),
-                    )
+                    let links = backup.details.as_ref().map_or(0, |d| d.skipped);
+                    let mut text = format!("{}, {size}, read back and checked.", saves::count(files, "file"));
+                    if links > 0 {
+                        text += &format!(" {} left out.", saves::count(links, "link"));
+                    }
+                    (Some(key), "Backed up", format!("{text}\n\nIt is in {}.", folder_of(&backup.file)))
                 }),
-            SavesAsk::Restore { key, file, agreed, here } => self
+            SavesAsk::Restore { key, file, agreed, seen, here } => self
                 .with_game(&key, |saves, game| {
                     let backup = pick(saves, game, &file)?;
-                    Ok(saves.restore(game, &backup, &agreed, here, &teller))
+                    Ok(saves.restore(game, &backup, &agreed, &seen, here, &teller))
                 })
                 .map_err(SavesTrouble::from)
                 .flatten()
@@ -661,9 +661,33 @@ impl Core {
                 .with_game(&key, |saves, game| saves.delete(game.app_id, &pick(saves, game, &file)?))
                 .map(|()| (Some(key), "Deleted", "The save backup is gone.".into()))
                 .map_err(Into::into),
-            SavesAsk::Settle => self.settle(&teller).map(|text| (None, "Done", text.join("\n"))).map_err(Into::into),
+            SavesAsk::Settle => self
+                .settle(&teller)
+                .map(|(text, is_over)| (None, if is_over { "Done" } else { "Not finished yet" }, text.join("\n")))
+                .map_err(Into::into),
+            SavesAsk::GiveUp(key) => {
+                let library = Library::load(&cove::library(&self.data)).unwrap_or_default();
+                let known = library.games.iter().find(|g| g.place == Path::new(&key)).map(|g| g.app_id);
+                let app_id = known.or(key.parse().ok()).ok_or_else(|| Error::new("This game is not known."));
+                app_id.and_then(|id| self.with_saves(|saves, _| saves.give_up(id))).map_err(Into::into).map(|kept| {
+                    let text = match kept {
+                        Some(file) => format!(
+                            "MachineCove does not try to finish this restore any more. The copy from before it is one of \
+                             your own backups now, in {}.",
+                            folder_of(&file)
+                        ),
+                        None => "MachineCove does not try to finish this restore any more. There is no copy from before \
+                                 it, or its drive is not there."
+                            .into(),
+                    };
+                    (Some(key), "Left as it is", text)
+                })
+            }
+            SavesAsk::NewNotes => {
+                self.with_saves(|s, _| s.start_new_notes()).map(|()| (None, "", String::new())).map_err(Into::into)
+            }
             SavesAsk::FetchList => self
-                .with_saves(|saves, _| saves.fetch_list(&machinecove_engine::saves::list::web()))
+                .with_saves(|saves, _| saves.fetch_list(&Leavable(&teller)))
                 .map(|()| (None, "", String::new()))
                 .map_err(Into::into),
             SavesAsk::DeclineList => {
@@ -681,14 +705,10 @@ impl Core {
             }
         };
         debug_assert!(!is_lookup, "a page waits for an answer of another kind");
-        if let Ok(general) = self.general() {
-            say(SavesNews::General(general));
-        }
+        say(SavesNews::General(self.general()));
         let (key, title, text, worked) = match result {
             Ok((key, title, text)) => (key, title, text, true),
-            Err(_) if teller.was_stopped.get() => {
-                (None, "Cancelled", "Your saves and backups are as they were.".into(), false)
-            }
+            Err(_) if teller.was_stopped.get() => (None, "Cancelled", "Your saves are as they were.".into(), false),
             Err(SavesTrouble::DriveMissing(path)) => return say(SavesNews::DriveMissing(path, here_this_once(again))),
             Err(SavesTrouble::Other(e)) => (None, "That did not work", e.to_string(), false),
         };
@@ -696,9 +716,11 @@ impl Core {
     }
 
     /// Finishes interrupted restores, and says what came of each.
-    fn settle(&mut self, watch: &dyn Watch) -> Result<Vec<String>> {
+    fn settle(&mut self, watch: &dyn Watch) -> Result<(Vec<String>, bool)> {
         let all = self.with_saves(|saves, find| saves.settle_all(find, watch))?;
-        Ok(all
+        let is_over = all.iter().all(|(_, settled)| matches!(settled, Ok(s) if !matches!(s, Settled::Waiting(_))));
+        let kept = |file: &Path| format!("kept as a save backup in {}.", folder_of(file));
+        let text = all
             .into_iter()
             .map(|(title, settled)| {
                 let title = if title.is_empty() { "a game".to_string() } else { title };
@@ -707,17 +729,21 @@ impl Core {
                         format!("The restore of {title} is cleared up.")
                     }
                     Ok(Settled::PutBack { found }) => {
-                        let more = found.map_or("", |_| " What turned up there meanwhile is kept as a save backup.");
-                        format!("The restore of {title} was interrupted. The saves from before it are back in place.{more}")
+                        let more = found.map(|f| format!(" What turned up there meanwhile is {}", kept(&f)));
+                        let more = more.unwrap_or_default();
+                        format!(
+                            "The restore of {title} was interrupted. The saves from before it are back in place.{more}"
+                        )
                     }
-                    Ok(Settled::Finished { found: Some(_) }) => format!(
-                        "The restore of {title} is cleared up. What the game wrote at the last moment is kept as a save backup."
-                    ),
+                    Ok(Settled::Finished { found: Some(f) }) => {
+                        format!("The restore of {title} is cleared up. What no other backup had is {}", kept(&f))
+                    }
                     Ok(Settled::Waiting(why)) => format!("The restore of {title} is not finished yet. {why}"),
                     Err(e) => format!("The restore of {title} could not be finished yet. {e}"),
                 }
             })
-            .collect())
+            .collect();
+        Ok((text, is_over))
     }
 
     /// The same when MachineCove opens. Says nothing if there was nothing to do.
@@ -730,7 +756,7 @@ impl Core {
         let never = AtomicBool::new(false);
         let teller =
             Teller { news, stop: &never, is_restore: true, told: Cell::default(), was_stopped: Cell::default() };
-        let text = self.settle(&teller).unwrap_or_else(|e| vec![e.to_string()]);
+        let text = self.settle(&teller).map_or_else(|e| vec![e.to_string()], |(text, _)| text);
         news(News::Busy(None));
         if !text.is_empty() {
             news(News::Note { title: "An unfinished restore".into(), text: text.join("\n") });
@@ -788,10 +814,37 @@ fn pick(saves: &Saves, game: &Subject, file: &Path) -> Result<Backup> {
     all.into_iter().find(|b| b.file == file).ok_or_else(|| Error::at(file, "this backup is not there any more"))
 }
 
+fn folder_of(file: &Path) -> std::path::Display<'_> {
+    file.parent().unwrap_or(file).display()
+}
+
+/// The download of the list, which the user can leave at any time. It then ends by itself, and nobody hears of it.
+struct Leavable<'a>(&'a Teller<'a>);
+
+impl Download for Leavable<'_> {
+    fn get(&self, url: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+        let (send, receive) = channel();
+        let url = url.to_string();
+        std::thread::spawn(move || send.send(machinecove_engine::saves::list::web().get(&url, limit)));
+        loop {
+            (self.0.news)(News::Step { text: "Getting the list".into(), can_stop: true });
+            match receive.recv_timeout(Duration::from_millis(200)) {
+                Ok(done) => return done,
+                Err(RecvTimeoutError::Timeout) if self.0.stop.load(Ordering::Relaxed) => {
+                    self.0.was_stopped.set(true);
+                    return Err(Error::new("Cancelled"));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Error::new("the download stopped")),
+            }
+        }
+    }
+}
+
 fn here_this_once(ask: SavesAsk) -> SavesAsk {
     match ask {
         SavesAsk::BackUp { key, places, .. } => SavesAsk::BackUp { key, places, here: true },
-        SavesAsk::Restore { key, file, agreed, .. } => SavesAsk::Restore { key, file, agreed, here: true },
+        SavesAsk::Restore { key, file, agreed, seen, .. } => SavesAsk::Restore { key, file, agreed, seen, here: true },
         other => other,
     }
 }
