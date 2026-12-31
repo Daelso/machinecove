@@ -944,6 +944,10 @@ impl Core {
                 let outlook = self.installs().outlook(&order).map_err(|e| e.to_string());
                 return say(InstallsNews::Outlook(order, outlook));
             }
+            InstallsAsk::Fits(together) => {
+                let fits = installs::fits(&together.game, &together.addons, &together.wants);
+                return say(InstallsNews::Fits(together, fits));
+            }
             InstallsAsk::Unsettled => return say(InstallsNews::Unsettled(self.unsettled())),
             InstallsAsk::Install(order) => {
                 let words = |step| (pages::heading(&order), pages::step_in_words(step));

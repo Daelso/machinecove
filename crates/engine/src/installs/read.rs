@@ -79,6 +79,20 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// An installer that cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub why: Refusal,
+    /// What GOG's notes in it say, if they could be read all the same.
+    pub notes: Option<Box<Notes>>,
+}
+
+impl From<Refusal> for Refused {
+    fn from(why: Refusal) -> Self {
+        Self { why, notes: None }
+    }
+}
+
 /// Why a game may not start after it was unpacked. All texts are safe to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Concern {
@@ -207,6 +221,16 @@ impl Setup {
         self.files(wants).map_or(0, |contents| contents.files.iter().map(|file| file.size).sum())
     }
 
+    /// Whether nothing in it is only for other languages. This is GOG's code of one.
+    pub fn has_language(&self, code: &str) -> bool {
+        self.languages.is_empty() || self.languages.iter().any(|known| known == code)
+    }
+
+    /// Whether nothing in it is only for other programs than those with these bits, or something else is for them.
+    pub fn has_bits(&self, bits: Bits) -> bool {
+        self.known.has_bits(bits)
+    }
+
     /// What is taken: 64 if there are any.
     pub fn bits(&self) -> Bits {
         self.known.bits()
@@ -253,6 +277,13 @@ struct KnownFile {
 impl Known {
     fn bits(&self) -> Bits {
         if self.has_64 { Bits::B64 } else { Bits::B32 }
+    }
+
+    fn has_bits(&self, bits: Bits) -> bool {
+        let used: HashSet<usize> = self.files.iter().map(|file| file.condition).collect();
+        let used = used.into_iter().filter_map(|number| self.conditions.get(number));
+        let only: Vec<Bits> = used.filter_map(Condition::only_for).collect();
+        only.is_empty() || only.contains(&bits)
     }
 
     fn files(&self, wants: &Wants) -> Result<Contents, Refusal> {
@@ -317,16 +348,21 @@ fn remember(all: &mut VecDeque<Remembered>, stamp: Vec<Stamp>, known: Arc<Known>
 
 /// Looks at an installer. `settle` is how long its files must not have changed; zero turns that off.
 pub fn read(exe: &Path, settle: Duration, memory: &Memory) -> Result<Setup, Refusal> {
+    read_or_notes(exe, settle, memory).map_err(|refused| refused.why)
+}
+
+/// The same, for whoever also wants to know what it is that cannot be used.
+pub(crate) fn read_or_notes(exe: &Path, settle: Duration, memory: &Memory) -> Result<Setup, Refused> {
     let mut memory = memory.0.lock().unwrap_or_else(PoisonError::into_inner);
     let failed = |e: io::Error| Refusal::Unreadable(in_words(&e));
     // Opening something else than a file, such as a pipe, could wait for ever.
     if !fs::metadata(exe).map_err(failed)?.is_file() {
-        return Err(Refusal::Unreadable("it is not a file".into()));
+        return Err(Refusal::Unreadable("it is not a file".into()).into());
     }
     let file = File::open(exe).map_err(failed)?;
     let about = file.metadata().map_err(failed)?;
     if is_recent(&about, settle) {
-        return Err(Refusal::Copying);
+        return Err(Refusal::Copying.into());
     }
     let first = Stamp::new(exe, &about);
 
@@ -341,7 +377,7 @@ pub fn read(exe: &Path, settle: Duration, memory: &Memory) -> Result<Setup, Refu
     memory.retain(|one| one.stamp.first().is_none_or(|stamp| stamp.path != exe));
 
     let (stamp, known, may_be_renamed) =
-        guarded(|| look(file, first, settle)).unwrap_or_else(|| Err(Refusal::panicked()))?;
+        guarded(|| look(file, first, settle)).unwrap_or_else(|| Err(Refusal::panicked().into()))?;
     let known = Arc::new(known);
     // If its slices may have two names, only the library can say which ones it would read now.
     if !may_be_renamed {
@@ -465,7 +501,7 @@ fn unreadable(why: impl fmt::Display) -> Refusal {
 }
 
 /// Reads the whole header. Also says whether its slices may go by another name.
-fn look(file: File, exe: Stamp, settle: Duration) -> Result<(Vec<Stamp>, Known, bool), Refusal> {
+fn look(file: File, exe: Stamp, settle: Duration) -> Result<(Vec<Stamp>, Known, bool), Refused> {
     let damaged = || Refusal::Damaged(shown(&name_of(&exe.path)));
     let inno = Inno::new(BufReader::new(file)).map_err(|e| why_not(e, damaged()))?;
     let mut inno = inno.located_at(&exe.path);
@@ -474,13 +510,13 @@ fn look(file: File, exe: Stamp, settle: Duration) -> Result<(Vec<Stamp>, Known, 
     let id = header.app_id().unwrap_or_default();
     let is_gog = header.app_publisher().is_some_and(|name| name.trim().eq_ignore_ascii_case("GOG.com"));
     if !is_gog || !(1..=20).contains(&id.len()) || !id.chars().all(|c| c.is_ascii_digit()) {
-        return Err(Refusal::NotGog);
+        return Err(Refusal::NotGog.into());
     }
     if header.flags.contains(HeaderFlags::PASSWORD) {
-        return Err(Refusal::Unreadable("it needs a password".into()));
+        return Err(Refusal::Unreadable("it needs a password".into()).into());
     }
     if u64::try_from(inno.setup_loader().minimum_setup_exe_size()).is_ok_and(|size| size > exe.size) {
-        return Err(damaged());
+        return Err(damaged().into());
     }
 
     let slices = inno.slice_paths();
@@ -488,17 +524,19 @@ fn look(file: File, exe: Stamp, settle: Duration) -> Result<(Vec<Stamp>, Known, 
     stamp.iter().skip(1).try_for_each(check_slice)?;
     no_rar_beside(&exe.path, &slices)?;
     if !slices.is_empty() && inno.file_locations().iter().any(|l| l.chunk().last_slice() as usize >= slices.len()) {
-        return Err(Refusal::Unreadable("it needs too many files beside it".into()));
+        return Err(Refusal::Unreadable("it needs too many files beside it".into()).into());
     }
 
     let may_be_renamed = !slices.is_empty() && header.base_filename().is_some();
     // First, because unpacking can take much memory, and so can what is kept.
     let from_gog = from_gog(&mut inno);
-    let known = Collector::new(&inno, damaged()).known(slices, from_gog)?;
+    let notes = from_gog.notes.clone().map(Box::new);
+    let refused = |why| Refused { why, notes: notes.clone() };
+    let known = Collector::new(&inno, damaged()).known(slices, from_gog).map_err(refused)?;
     // The names are compared in the memory that this frees.
     drop(inno);
     let language = known.languages.first().cloned().unwrap_or_default();
-    known.files(&Wants { language, bits: known.bits() })?;
+    known.files(&Wants { language, bits: known.bits() }).map_err(refused)?;
     Ok((stamp, known, may_be_renamed))
 }
 

@@ -1,13 +1,18 @@
 //! The pages for installing GOG games: what each one lists, and what it needs to know first. No drawing and no files
 //! here.
 
+mod dlc;
+
+pub use dlc::Together;
+use dlc::{Choice, in_language, short_name};
+
 use crate::menu::{Act, Page, Row, Sheet};
 use crate::saves::{back, count, first_few, page, readable, readable_text, so_far, start};
 use crate::session::{Entry, State, View, Wait, name};
 use machinecove_core::gog::{Language, Wants};
 use machinecove_core::names::shown;
 use machinecove_engine::installs::read::{Refusal, Setup, Stamp};
-use machinecove_engine::installs::{Case, Decision, Done, Order, Outlook, Step, Unsettled};
+use machinecove_engine::installs::{Case, Decision, Done, Fit, Order, Outlook, Step, Unsettled};
 use machinecove_engine::offer::Offer;
 use machinecove_engine::size::size_in_words;
 use std::path::{Path, PathBuf};
@@ -20,6 +25,8 @@ pub enum InstallsPage {
     /// Which games folder it goes into.
     Folder(String),
     Language(String),
+    /// Which DLC go in with the game.
+    Dlc(String),
     /// The game is installed. Opened as the only page, so that its way back leads to the list.
     Done(Finished),
     /// An install that the user has to decide about, by its ID. What the page says follows from its [`Case`].
@@ -35,11 +42,15 @@ pub struct Finished {
     /// How much space the files of the installer take that are still there, and how much the deleted ones took.
     left: u64,
     freed: u64,
+    /// The names of the DLC that went in with it.
+    dlc: Vec<String>,
 }
 
 /// What the worker is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallsAsk {
+    /// Which of the DLC can go in.
+    Fits(Box<Together>),
     /// Where this would go, and whether there is room for it.
     Outlook(Order),
     /// The installs that did not come to their end.
@@ -54,7 +65,7 @@ impl InstallsAsk {
     /// What the window says while the worker is at it. `None` for what is only looked up.
     pub fn busy(&self) -> Option<Wait> {
         match self {
-            Self::Outlook(_) | Self::Unsettled => None,
+            Self::Fits(_) | Self::Outlook(_) | Self::Unsettled => None,
             Self::Install(order) => Some(Wait {
                 title: heading(order),
                 text: step_in_words(Step::Checking),
@@ -83,11 +94,15 @@ pub enum Pick {
     Folder(PathBuf),
     Language(String),
     Delete(bool),
+    /// Whether the DLC goes in whose installer consists of these files.
+    Dlc(Vec<Stamp>, bool),
 }
 
 /// What the worker found out.
 #[derive(Debug, Clone)]
 pub enum InstallsNews {
+    /// One for each of the DLC.
+    Fits(Box<Together>, Vec<Fit>),
     Outlook(Order, Result<Outlook, String>),
     Unsettled(Vec<Unsettled>),
     /// The install came to its end. The list of games does not show it yet.
@@ -128,6 +143,7 @@ impl InstallsNews {
 #[derive(Debug, Clone, Default)]
 pub struct InstallsView {
     picks: Picks,
+    fits: Vec<(Together, Asked<Vec<Fit>>)>,
     outlooks: Vec<(Order, Asked<Result<Outlook, String>>)>,
     unsettled: Asked<Vec<Unsettled>>,
 }
@@ -139,6 +155,15 @@ struct Picks {
     folder: Option<PathBuf>,
     language: Option<String>,
     delete: Option<bool>,
+    /// The DLC that the user ticked or unticked, each by the files of its installer.
+    dlc: Vec<(Vec<Stamp>, bool)>,
+}
+
+impl Picks {
+    /// `None` if the user has not touched this very installer.
+    fn dlc(&self, addon: &Setup) -> Option<bool> {
+        self.dlc.iter().find(|(files, _)| *files == addon.stamp).map(|(_, on)| *on)
+    }
 }
 
 /// Something to ask the worker for. An old answer is shown until the new one is there.
@@ -179,6 +204,11 @@ impl InstallsView {
                     asked.hear(outlook);
                 }
             }
+            InstallsNews::Fits(together, fits) => {
+                if let Some((_, asked)) = self.fits.iter_mut().find(|(known, _)| *known == *together) {
+                    asked.hear(fits);
+                }
+            }
             InstallsNews::Unsettled(all) => self.unsettled.hear(all),
             // These are the window's business.
             InstallsNews::Installed(_) | InstallsNews::End(_) | InstallsNews::Over { .. } => {}
@@ -194,8 +224,9 @@ impl InstallsView {
     /// Before a page opens: what it shows may have changed since it was looked up.
     pub fn refresh(&mut self, page: &Page) {
         if let Page::Installs(InstallsPage::Offer(key)) = page {
-            let is_about = |order: &Order| order.setups.first().is_some_and(|setup| setup.exe == Path::new(key));
-            self.outlooks.retain(|(order, _)| is_about(order));
+            let is_about = |setup: &Setup| setup.exe == Path::new(key);
+            self.outlooks.retain(|(order, _)| order.setups.first().is_some_and(is_about));
+            self.fits.retain(|(together, _)| is_about(&together.game));
         }
         if matches!(page, Page::Main | Page::Installs(_)) {
             self.look_again();
@@ -211,12 +242,22 @@ impl InstallsView {
             Pick::Folder(folder) => self.picks.folder = Some(folder),
             Pick::Language(code) => self.picks.language = Some(code),
             Pick::Delete(on) => self.picks.delete = Some(on),
+            Pick::Dlc(files, on) => {
+                self.picks.dlc.retain(|(known, _)| *known != files);
+                self.picks.dlc.push((files, on));
+            }
         }
     }
 
     /// `None` if nothing was chosen for this very installer.
     fn picked(&self, setup: &Setup) -> Option<&Picks> {
         Some(&self.picks).filter(|picks| picks.installer == setup.stamp)
+    }
+
+    /// `None` until the worker has looked at them.
+    fn fits(&self, game: &Setup, addons: &[Setup], wants: &Wants) -> Option<&[Fit]> {
+        let is_it = |t: &Together| t.game == *game && t.wants == *wants && t.addons == addons;
+        self.fits.iter().find(|(known, _)| is_it(known))?.1.answer.as_deref()
     }
 
     fn outlook(&self, order: &Order) -> Option<&Result<Outlook, String>> {
@@ -226,15 +267,17 @@ impl InstallsView {
 
 impl Finished {
     pub fn new(done: Done, order: &Order) -> Self {
-        let mut files: Vec<&Stamp> = order.setups.iter().flat_map(|setup| &setup.stamp).collect();
-        files.sort_by_key(|file| &file.path);
-        files.dedup_by_key(|file| &file.path);
+        let files = files(order.setups.iter());
         let stays = |file: &Stamp| !order.delete_installers || done.kept.iter().any(|(path, _)| *path == file.path);
         let size = |stay: bool| {
             files.iter().filter(|file| stays(file) == stay).map(|file| file.size).fold(0, u64::saturating_add)
         };
         let (left, freed) = (size(true), size(false));
-        Self { done, left, freed }
+        let dlc = order
+            .setups
+            .split_first()
+            .map(|(game, addons)| addons.iter().map(|addon| short_name(game, &addon.title)).collect());
+        Self { done, left, freed, dlc: dlc.unwrap_or_default() }
     }
 
     /// The new folder of the game.
@@ -243,16 +286,39 @@ impl Finished {
     }
 }
 
+/// The files of these installers, each once. Two of them may share some.
+fn files<'a>(setups: impl Iterator<Item = &'a Setup>) -> Vec<&'a Stamp> {
+    let mut files: Vec<&Stamp> = setups.flat_map(|setup| &setup.stamp).collect();
+    files.sort_by_key(|file| &file.path);
+    files.dedup_by_key(|file| &file.path);
+    files
+}
+
 /// What the open page needs and nobody asked for yet.
 pub fn wants(page: &Page, view: &mut View) -> Vec<InstallsAsk> {
-    let orders: Vec<Order> = match page {
-        Page::Installs(InstallsPage::Offer(key) | InstallsPage::Folder(key)) => ready(key, view)
-            .map(|setup| view.settings.folders.iter().map(|folder| look_at(setup, folder, view)).collect())
-            .unwrap_or_default(),
-        _ => Vec::new(),
+    let choice = match page {
+        Page::Installs(InstallsPage::Offer(key) | InstallsPage::Folder(key) | InstallsPage::Dlc(key)) => {
+            Choice::of(key, view)
+        }
+        _ => None,
     };
+    // How much space it takes is only known once it is known what goes in.
+    let together = choice.as_ref().filter(|choice| !choice.is_known).map(Choice::together);
+    let choice = choice.filter(|choice| choice.is_known);
+    let orders: Vec<Order> = choice
+        .map(|choice| view.settings.folders.iter().map(|folder| look_at(&choice, folder)).collect())
+        .unwrap_or_default();
     let mut all = Vec::new();
     let known = &mut view.installers;
+    if let Some(together) = together {
+        if !known.fits.iter().any(|(other, _)| *other == together) {
+            known.fits.push((together.clone(), Asked::default()));
+        }
+        let asked = known.fits.iter_mut().find(|(other, _)| *other == together);
+        if asked.is_some_and(|(_, asked)| asked.must_ask()) {
+            all.push(InstallsAsk::Fits(Box::new(together)));
+        }
+    }
     for order in orders {
         if !known.outlooks.iter().any(|(other, _)| *other == order) {
             known.outlooks.push((order.clone(), Asked::default()));
@@ -385,7 +451,7 @@ pub fn sheet(at: &InstallsPage, view: &View) -> Option<Sheet> {
             let (entry, offer) = offered(key, view)?;
             let title = readable(&entry.title);
             match offer {
-                Offer::Ready { setup, addons } => before_installing(title, setup, addons, view),
+                Offer::Ready { .. } => before_installing(title, &Choice::of(key, view)?, view),
                 Offer::No(refusal) => refused(title, refusal),
                 Offer::Update { setup, installed, version, .. } => {
                     another_version(title, setup, installed, version.as_deref(), view)
@@ -393,8 +459,9 @@ pub fn sheet(at: &InstallsPage, view: &View) -> Option<Sheet> {
                 Offer::AddonAlone { .. } => page(title, sentence(&offer.to_string()), vec![back("Back")]),
             }
         }
-        InstallsPage::Folder(key) => folders(ready(key, view)?, view),
-        InstallsPage::Language(key) => languages(ready(key, view).filter(|setup| setup.asks_language)?, view),
+        InstallsPage::Folder(key) => folders(&Choice::of(key, view)?, view),
+        InstallsPage::Language(key) => languages(&Choice::of(key, view).filter(|choice| choice.asks_language)?, view),
+        InstallsPage::Dlc(key) => dlc::sheet(&Choice::of(key, view)?, view)?,
         InstallsPage::Done(finished) => done(finished, view),
         InstallsPage::Unsettled(id) => {
             let looked_up = view.installers.unsettled.answer.iter().flatten();
@@ -420,14 +487,6 @@ fn offered<'a>(key: &str, view: &'a View) -> Option<(&'a Entry, &'a Offer)> {
     Some((entry, entry.offer.as_deref()?))
 }
 
-/// An installer that can be used as it is.
-fn ready<'a>(key: &str, view: &'a View) -> Option<&'a Setup> {
-    match offered(key, view)?.1 {
-        Offer::Ready { setup, .. } => Some(setup),
-        _ => None,
-    }
-}
-
 // ---- before installing
 
 /// The games folder it goes into. `None` if the user has to say.
@@ -440,25 +499,9 @@ fn folder<'a>(setup: &Setup, view: &'a View) -> Option<&'a Path> {
     }
 }
 
-/// GOG's code of the language that it is installed in.
-fn language(setup: &Setup, view: &View) -> String {
-    let picked = view.installers.picked(setup).and_then(|picks| picks.language.as_ref());
-    if let Some(code) = picked.filter(|code| setup.languages.contains(code)) {
-        return code.clone();
-    }
-    let in_steam = view.language.as_deref().and_then(|name| in_language(setup, name));
-    let usual = in_steam.or_else(|| in_language(setup, "english")).or(setup.languages.first());
-    usual.cloned().unwrap_or_default()
-}
-
-/// The code of the language that Steam has this name for, if the installer has it.
-fn in_language<'a>(setup: &'a Setup, steam: &str) -> Option<&'a String> {
-    setup.languages.iter().find(|code| Language::coded(code).is_some_and(|known| known.steam == Some(steam)))
-}
-
 /// Steam's own language, if the installer does not have it.
-fn lacking(setup: &Setup, view: &View) -> Option<&'static str> {
-    let steam = view.language.as_deref().filter(|name| in_language(setup, name).is_none())?;
+fn lacking(choice: &Choice, view: &View) -> Option<&'static str> {
+    let steam = view.language.as_deref().filter(|name| in_language(&choice.languages, name).is_none())?;
     Some(Language::of_steam(steam)?.name)
 }
 
@@ -466,18 +509,14 @@ fn language_name(code: &str) -> &str {
     Language::coded(code).map_or(code, |language| language.name)
 }
 
-fn order(setup: &Setup, folder: &Path, delete_installers: bool, view: &View) -> Order {
-    Order {
-        setups: vec![setup.clone()],
-        root: folder.into(),
-        wants: Wants { language: language(setup, view), bits: setup.bits() },
-        delete_installers,
-    }
+fn order(choice: &Choice, folder: &Path, delete_installers: bool) -> Order {
+    let setups = choice.setups().cloned().collect();
+    Order { setups, root: folder.into(), wants: choice.wants.clone(), delete_installers }
 }
 
 /// The same for looking only.
-fn look_at(setup: &Setup, folder: &Path, view: &View) -> Order {
-    order(setup, folder, false, view)
+fn look_at(choice: &Choice, folder: &Path) -> Order {
+    order(choice, folder, false)
 }
 
 enum Room<'a> {
@@ -489,8 +528,8 @@ enum Room<'a> {
     None(&'a str),
 }
 
-fn room<'a>(setup: &Setup, folder: &Path, view: &'a View) -> Room<'a> {
-    match view.installers.outlook(&look_at(setup, folder, view)) {
+fn room<'a>(choice: &Choice, folder: &Path, view: &'a View) -> Room<'a> {
+    match view.installers.outlook(&look_at(choice, folder)).filter(|_| choice.is_known) {
         None => Room::Unknown,
         Some(Ok(outlook)) if outlook.must_fit().is_ok() => Room::Enough(outlook),
         Some(Ok(outlook)) => Room::TooFull(outlook),
@@ -502,27 +541,28 @@ fn program(setup: &Setup) -> Option<&str> {
     Some(setup.notes.as_ref()?.main.as_ref()?.path.as_str())
 }
 
-/// Why the installer may still be needed after installing.
-fn still_needed(setup: &Setup) -> Option<&'static str> {
-    if !setup.concerns.is_empty() {
+/// Why an installer may still be needed after installing.
+fn still_needed(choice: &Choice) -> Option<&'static str> {
+    if choice.setups().any(|setup| !setup.concerns.is_empty()) {
         Some("the game may not start")
-    } else if program(setup).is_none() {
+    } else if program(choice.game).is_none() {
         Some("its program is not known")
     } else {
         None
     }
 }
 
-fn deletes(setup: &Setup, view: &View) -> bool {
-    let usual = view.settings.delete_installers && still_needed(setup).is_none();
-    view.installers.picked(setup).and_then(|picks| picks.delete).unwrap_or(usual)
+fn deletes(choice: &Choice, view: &View) -> bool {
+    let usual = view.settings.delete_installers && still_needed(choice).is_none();
+    view.installers.picked(choice.game).and_then(|picks| picks.delete).unwrap_or(usual)
 }
 
-fn before_installing(title: String, setup: &Setup, addons: &[Setup], view: &View) -> Sheet {
+fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
+    let setup = choice.game;
     let folder = folder(setup, view);
-    let room = folder.map(|folder| (folder, room(setup, folder, view)));
+    let room = folder.map(|folder| (folder, room(choice, folder, view)));
     let others_have_room =
-        || view.settings.folders.iter().any(|f| matches!(self::room(setup, f, view), Room::Enough(_)));
+        || view.settings.folders.iter().any(|f| matches!(self::room(choice, f, view), Room::Enough(_)));
     let elsewhere = || {
         if others_have_room() { "Another games folder has room." } else { "The menu can add another games folder." }
     };
@@ -552,11 +592,12 @@ fn before_installing(title: String, setup: &Setup, addons: &[Setup], view: &View
             format!("It cannot go into this folder. {} {}", sentence(&readable_text(&shown(why))), elsewhere())
         }
     });
-    if !setup.concerns.is_empty() {
+    let concerns = choice.concerns();
+    if !concerns.is_empty() {
         // Before anything that can wait: a page that is too long loses its end.
         lines.push("\nThis game may not start:".into());
-        lines.extend(setup.concerns.iter().take(3).map(|concern| start(&concern.to_string(), 70)));
-        if let more @ 1.. = setup.concerns.len().saturating_sub(3) {
+        lines.extend(concerns.iter().take(3).map(|concern| start(concern, 70)));
+        if let more @ 1.. = concerns.len().saturating_sub(3) {
             lines.push(format!("and {more} more"));
         }
         lines.push(String::new());
@@ -565,13 +606,9 @@ fn before_installing(title: String, setup: &Setup, addons: &[Setup], view: &View
         Some(path) => format!("Program: {}", readable(path)),
         None => "Its program is not known yet. MachineCove looks for it while installing.".into(),
     });
-    if !setup.brings.is_empty() {
-        lines.push(format!("Uses {}, which Proton brings.", setup.brings.join(" and ")));
-    }
-    if !addons.is_empty() {
-        let names = first_few(addons.iter().map(|addon| readable(&addon.title)).collect(), 3);
-        let (are, they) = if addons.len() == 1 { ("is", "It is") } else { ("are", "They are") };
-        lines.push(format!("{} DLC {are} here too: {names}. {they} not installed with it yet.", addons.len()));
+    let brings = choice.brings();
+    if !brings.is_empty() {
+        lines.push(format!("Uses {}, which Proton brings.", brings.join(" and ")));
     }
 
     let key = || setup.exe.to_string_lossy().into_owned();
@@ -582,15 +619,16 @@ fn before_installing(title: String, setup: &Setup, addons: &[Setup], view: &View
         Some((folder, _)) => at(folder),
     };
     let mut rows = vec![Row::new("Folder", folder_detail, open(InstallsPage::Folder(key())))];
-    if setup.asks_language {
-        let code = language(setup, view);
+    if choice.asks_language {
         let is_picked = view.installers.picked(setup).is_some_and(|picks| picks.language.is_some());
-        let note = lacking(setup, view).filter(|_| !is_picked).map(|name| format!(". {name} is not in it"));
-        let detail = format!("{}{}", language_name(&code), note.unwrap_or_default());
+        let note = lacking(choice, view).filter(|_| !is_picked).map(|name| format!(". {name} is not in it"));
+        let detail = format!("{}{}", language_name(&choice.wants.language), note.unwrap_or_default());
         rows.push(Row::new("Language", detail, open(InstallsPage::Language(key()))));
     }
-    let (on, size) = (deletes(setup, view), size_in_words(setup.installer_bytes));
-    let detail = match still_needed(setup) {
+    rows.extend(choice.row());
+    let bytes = files(choice.setups()).iter().map(|file| file.size).fold(0, u64::saturating_add);
+    let (on, size) = (deletes(choice, view), size_in_words(bytes));
+    let detail = match still_needed(choice) {
         _ if on => format!("Frees {size}"),
         Some(why) => format!("Off: {why}. Frees {size}"),
         None => format!("Off. Frees {size}"),
@@ -600,12 +638,13 @@ fn before_installing(title: String, setup: &Setup, addons: &[Setup], view: &View
     // The last one, so that nothing above it moves when it comes, and nobody chooses it unread.
     if let Some((folder, Room::Enough(_))) = room {
         let detail = if on { "The installer is deleted once the game is complete" } else { "The installer stays" };
-        rows.push(Row::new("Install", detail, ask(InstallsAsk::Install(order(setup, folder, on, view)))));
+        rows.push(Row::new("Install", detail, ask(InstallsAsk::Install(order(choice, folder, on)))));
     }
     page(title, lines.join("\n").trim_end(), rows)
 }
 
-fn folders(setup: &Setup, view: &View) -> Sheet {
+fn folders(choice: &Choice, view: &View) -> Sheet {
+    let setup = choice.game;
     let now = folder(setup, view);
     let mut rows: Vec<Row> = view
         .settings
@@ -613,7 +652,7 @@ fn folders(setup: &Setup, view: &View) -> Sheet {
         .iter()
         .map(|folder| {
             let act = || pick(setup, Pick::Folder(folder.clone()));
-            let (detail, act) = match room(setup, folder, view) {
+            let (detail, act) = match room(choice, folder, view) {
                 Room::Unknown => (format!("Looking at {}", at(folder)), act()),
                 Room::Enough(outlook) => (format!("{} free, {}", size_in_words(outlook.free), at(folder)), act()),
                 Room::TooFull(outlook) => {
@@ -626,7 +665,7 @@ fn folders(setup: &Setup, view: &View) -> Sheet {
         .collect();
     rows.sort_by_key(|row| row.chosen != Some(true));
     rows.push(back("Back"));
-    let needed = view.settings.folders.iter().find_map(|folder| match room(setup, folder, view) {
+    let needed = view.settings.folders.iter().find_map(|folder| match room(choice, folder, view) {
         Room::Enough(outlook) | Room::TooFull(outlook) => Some(outlook.needed),
         _ => None,
     });
@@ -639,16 +678,17 @@ fn folders(setup: &Setup, view: &View) -> Sheet {
     page("Which games folder?", text, rows)
 }
 
-fn languages(setup: &Setup, view: &View) -> Sheet {
-    let now = language(setup, view);
-    let rows = setup.languages.iter().map(|code| {
-        let act = pick(setup, Pick::Language(code.clone()));
-        Row { chosen: Some(*code == now), ..Row::new(language_name(code), "", act) }
+fn languages(choice: &Choice, view: &View) -> Sheet {
+    let rows = choice.languages.iter().copied().map(|code| {
+        let act = pick(choice.game, Pick::Language(code.clone()));
+        let without = choice.without(code);
+        let detail = if without.is_empty() { String::new() } else { format!("Without {}", first_few(without, 2)) };
+        Row { chosen: Some(*code == choice.wants.language), ..Row::new(language_name(code), detail, act) }
     });
     let mut rows: Vec<Row> = rows.collect();
     rows.sort_by_key(|row| row.chosen != Some(true));
-    let mut text = format!("Some files of {} are only for one language.", readable(&setup.title));
-    if let Some(name) = lacking(setup, view) {
+    let mut text = format!("Some files of {} are only for one language.", readable(&choice.game.title));
+    if let Some(name) = lacking(choice, view) {
         text += &format!(" Steam is in {name}, which this installer does not have.");
     }
     page("Which language?", text, rows)
@@ -689,7 +729,7 @@ fn another_version(title: String, setup: &Setup, installed: &Path, version: Opti
 // ---- afterwards
 
 fn done(finished: &Finished, view: &View) -> Sheet {
-    let Finished { done, left, freed } = finished;
+    let Finished { done, left, freed, dlc } = finished;
     let game = view.entries.iter().find(|e| e.game.as_ref().is_some_and(|g| g.place == done.place));
     // The user may have chosen one meanwhile.
     let exe = done.exe.as_ref().or_else(|| game?.game.as_ref()?.exe.as_ref());
@@ -736,9 +776,13 @@ fn done(finished: &Finished, view: &View) -> Sheet {
             names(done.kept.iter().map(|(file, _)| file))
         ),
     };
+    let dlc = match dlc.as_slice() {
+        [] => String::new(),
+        names => format!("Installed with it: {}.\n", first_few(names.iter().map(|name| start(name, 40)).collect(), 5)),
+    };
     page(
         format!("{} is installed", readable(&done.title)),
-        format!("It is in {}\n{program}\n\n{installer}", at(&done.place)),
+        format!("It is in {}\n{dlc}{program}\n\n{installer}", at(&done.place)),
         rows,
     )
 }
@@ -807,11 +851,13 @@ mod tests {
     use machinecove_core::gog::Bits;
     use machinecove_engine::art::Look;
     use machinecove_engine::installs::read::{Memory, read};
-    use machinecove_engine::installs::{Rest, WorkCopy};
+    use machinecove_engine::installs::{Rest, WorkCopy, fits};
     use machinecove_engine::plan::Launch;
     use machinecove_testkit::setup::{FakeSetup, LOCAL_MACHINE, When};
     use std::fs::File;
     use std::time::{Duration, SystemTime};
+
+    mod dlc;
 
     /// Where the pretend installers lie. None of the pages may look there.
     struct Bench {
@@ -831,7 +877,7 @@ mod tests {
 
         /// The view with this installer in the first of two games folders.
         fn view(&self, fake: &FakeSetup) -> View {
-            self.offering(Offer::Ready { setup: self.setup(fake), addons: vec![] })
+            self.offering(Offer::Ready { setup: self.setup(fake), addons: vec![], unusable: vec![] })
         }
 
         fn offering(&self, offer: Offer) -> View {
@@ -866,7 +912,8 @@ mod tests {
 
         /// The same once the worker has looked at all games folders.
         fn looked(&self, view: &mut View) -> Sheet {
-            answer(view, &Page::Installs(InstallsPage::Offer(self.key())), |_| Ok(700_000_000_000));
+            // What can go in comes first, and then the space for it.
+            while answer(view, &Page::Installs(InstallsPage::Offer(self.key())), |_| Ok(700_000_000_000)) > 0 {}
             self.show(view)
         }
     }
@@ -884,15 +931,21 @@ mod tests {
             .file_when("en", b"333", &When::gog("en-US#", ""))
     }
 
-    /// Answers what the page wants to know. Each games folder has this much space, or cannot be used.
+    /// Answers what the page wants to know. Each games folder has this much space, or cannot be used. Every installer
+    /// has files of the same size.
     fn answer(view: &mut View, page: &Page, free: impl Fn(&Path) -> Result<u64, String>) -> usize {
         let asks = wants(page, view);
         for ask in &asks {
+            if let InstallsAsk::Fits(together) = ask {
+                let fits = fits(&together.game, &together.addons, &together.wants);
+                view.installers.hear(InstallsNews::Fits(together.clone(), fits));
+            }
             let InstallsAsk::Outlook(order) = ask else { continue };
+            let count = order.setups.len() as u64;
             let outlook = free(&order.root).map(|free| Outlook {
                 place: order.root.join(order.setups[0].title.chars().take(200).collect::<String>() + " (GOG)"),
-                bytes: 3_200_000_000,
-                needed: 4_300_000_000,
+                bytes: 3_200_000_000 * count,
+                needed: 4_300_000_000 * count,
                 free,
             });
             view.installers.hear(InstallsNews::Outlook(order.clone(), outlook));
@@ -1159,7 +1212,7 @@ mod tests {
             let time = SystemTime::now() - Duration::from_secs(hours * 3600);
             File::options().write(true).open(&exe).unwrap().set_modified(time).unwrap();
             let setup = read(&exe, Duration::ZERO, &Memory::default()).unwrap();
-            view.entries = vec![bench.entry(Offer::Ready { setup, addons: vec![] })];
+            view.entries = vec![bench.entry(Offer::Ready { setup, addons: vec![], unusable: vec![] })];
             assert_eq!(offer(&mut view), ("en-US".into(), false));
             let s = bench.show(&view);
             choose(&mut view, &s, DELETE);
@@ -1170,17 +1223,6 @@ mod tests {
         other.installers = view.installers.clone();
         let s = second.looked(&mut other);
         assert_eq!((order(&s).wants.language.as_str(), order(&s).delete_installers), ("en-US", false));
-    }
-
-    #[test]
-    fn addons_are_named_but_do_not_go_along_yet() {
-        let bench = Bench::new();
-        let addon = |id: &str, name: &str| bench.setup(&FakeSetup::gog(id, name).addon_of("1").file(id, b"x"));
-        let addons = vec![addon("2", "More Caves"), addon("3", "Deeper")];
-        let mut view = bench.offering(Offer::Ready { setup: bench.setup(&cave()), addons });
-        let s = bench.looked(&mut view);
-        assert!(s.text.contains("2 DLC are here too: More Caves, Deeper."), "{}", s.text);
-        assert_eq!(order(&s).setups.len(), 1);
     }
 
     #[test]
@@ -1517,7 +1559,8 @@ mod tests {
         }
         // Pages whose subject is gone close by themselves.
         view.entries.clear();
-        for page in [InstallsPage::Offer, InstallsPage::Folder, InstallsPage::Language, InstallsPage::Unsettled] {
+        let pages = [InstallsPage::Offer, InstallsPage::Folder, InstallsPage::Language, InstallsPage::Dlc];
+        for page in pages.into_iter().chain([InstallsPage::Unsettled as fn(String) -> InstallsPage]) {
             assert_eq!(sheet(&page(bench.key()), &view), None);
         }
     }

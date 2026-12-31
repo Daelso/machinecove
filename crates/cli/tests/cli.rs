@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use machinecove_testkit::setup::FakeSetup;
+use machinecove_testkit::setup::{FakeSetup, When};
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, write};
 use std::collections::BTreeMap;
 use std::fs;
@@ -95,6 +95,8 @@ fn installers_from_gog_are_listed_and_explained() {
     cave("77").write(&games, "setup_cave").unwrap();
     let bats = FakeSetup::gog("2", "Bats").addon_of("1").version("1.5").file("b", b"b");
     bats.write(&games, "setup_bats").unwrap();
+    let odd = FakeSetup::gog("4", "Odd Bats").addon_of("1").file_when("c", b"c", &When::check("SomethingNew('x')"));
+    odd.write(&games, "setup_odd").unwrap();
     let lake = FakeSetup::gog("3", "Deep Lake").file("a", &[1; 500]).in_slices(300);
     lake.write(&games, "setup_lake").unwrap();
     fs::remove_file(games.join("setup_lake-1.bin")).unwrap();
@@ -111,6 +113,8 @@ fn installers_from_gog_are_listed_and_explained() {
     let full = demo.ok(&["scan", "Games", "--settle", "0", "--explain"]);
     assert!(full.contains("GOG's number 1, version 1.4, build 77"), "{full}");
     assert!(full.contains("With the DLC Bats  |  setup_bats.exe  |  version 1.5, build 123456"), "{full}");
+    let odd = "The DLC Odd Bats cannot go in  |  setup_odd.exe  |  MachineCove cannot read this installer: ";
+    assert!(full.contains(odd), "{full}");
     let plan = demo.ok(&["apply", "Games", "--dry-run", "--settle", "0", "--take-over", "all"]);
     assert!(plan.contains("  Dark Cave: Ready to install, version 1.4"), "{plan}");
     assert!(!plan.contains("+ add Dark Cave"), "{plan}");

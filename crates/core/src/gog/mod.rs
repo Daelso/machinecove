@@ -21,7 +21,7 @@ pub use calls::{Part, Size, part, size};
 pub use conditions::{Bits, Choices, Condition, SetupComponent, SetupTask, SetupType, Wants, When, condition};
 pub use kinds::{Entry, Kind, folder, kind};
 pub use languages::Language;
-pub use names::{GameFile, Layout, arrange, folder_name, safe_path, same_in_any_case};
+pub use names::{GameFile, Layout, Taken, arrange, folder_name, safe_path, same_in_any_case};
 pub use notes::{Notes, Task, notes, script_needs_more, tidy_name};
 pub use windows::{WindowsPart, program_run, windows_part};
 

@@ -119,6 +119,29 @@ pub fn arrange(files: Vec<GameFile>, folders: &[String]) -> Result<Layout> {
     Ok(layout)
 }
 
+/// The names of all that one installer brings, to compare them with those of others.
+pub struct Taken(Names);
+
+impl Taken {
+    /// An error if these alone do not fit together.
+    pub fn by(files: Vec<GameFile>, folders: &[String]) -> Result<Self> {
+        let mut names = Names::default();
+        for file in files {
+            names.add_file(file)?;
+        }
+        for folder in folders {
+            names.add_folder(folder)?;
+        }
+        Ok(Self(names))
+    }
+
+    /// The first of these files and folders that has the name of something else here.
+    pub fn clash(&self, files: &[GameFile], folders: &[String]) -> Option<String> {
+        let file = files.iter().find(|file| !self.0.has_room_for(&file.path, Some(file))).map(|file| &file.path);
+        file.or_else(|| folders.iter().find(|folder| !self.0.has_room_for(folder, None))).cloned()
+    }
+}
+
 /// All names so far. Each is kept under the number of the folder it is in, so that deep paths take no more memory.
 #[derive(Default)]
 struct Names {
@@ -131,7 +154,33 @@ enum Name {
     File { size: u64, checksum: String },
 }
 
+impl Name {
+    /// Whether it is a file with the same contents.
+    fn is_same_as(&self, file: &GameFile) -> bool {
+        match self {
+            Self::Folder { .. } => false,
+            Self::File { size, checksum } => *size == file.size && (file.size == 0 || *checksum == file.checksum),
+        }
+    }
+}
+
 impl Names {
+    /// Whether this file could be added, or this folder if there is none.
+    fn has_room_for(&self, path: &str, file: Option<&GameFile>) -> bool {
+        let (mut parent, mut parts) = (0, path.split('/').peekable());
+        while let Some(part) = parts.next() {
+            let file = file.filter(|_| parts.peek().is_none());
+            match (self.all.get(&(parent, same_in_any_case(part))), file) {
+                // Nothing below it can be here either.
+                (None, _) => return true,
+                (Some(name), Some(file)) => return name.is_same_as(file),
+                (Some(Name::Folder { number, .. }), None) => parent = *number,
+                (Some(Name::File { .. }), None) => return false,
+            }
+        }
+        true
+    }
+
     /// The folder's number, its path as it is spelled, and whether it is new.
     fn add_folder(&mut self, path: &str) -> Result<(usize, String, bool)> {
         let (mut parent, mut spelled_path, mut is_new) = (0, String::with_capacity(path.len()), false);
@@ -171,14 +220,8 @@ impl Names {
                 place.insert(Name::File { size: file.size, checksum: file.checksum });
                 Ok(Some(path))
             }
-            Entry::Occupied(name) => match name.get() {
-                Name::File { size, checksum }
-                    if *size == file.size && (file.size == 0 || *checksum == file.checksum) =>
-                {
-                    Ok(None)
-                }
-                _ => Err(clash(&file.path)),
-            },
+            Entry::Occupied(name) if name.get().is_same_as(&file) => Ok(None),
+            Entry::Occupied(_) => Err(clash(&file.path)),
         }
     }
 }

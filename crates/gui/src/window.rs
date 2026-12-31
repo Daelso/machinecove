@@ -360,8 +360,8 @@ impl Window {
                 self.ask_about_saves(SavesAsk::Measure(key, place));
             }
             Act::Installs(InstallsDo::Pick(installer, pick)) => {
-                // The switch is on the page itself. The others have one of their own.
-                let pages = if matches!(pick, Pick::Delete(_)) { 0 } else { 1 };
+                // Switches stay on their page. The others have one of their own, which has served.
+                let pages = if matches!(pick, Pick::Delete(_) | Pick::Dlc(..)) { 0 } else { 1 };
                 self.view.installers.pick(&installer, pick);
                 self.back(pages);
             }

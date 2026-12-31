@@ -7,13 +7,14 @@ mod world;
 use machinecove_engine::installs::read::{Memory, read};
 use machinecove_engine::installs::{Case, Decision, Done, Installs, Rest, Step, WORK_FOLDER, Watch};
 use machinecove_engine::{Error, Result};
-use machinecove_testkit::setup::FakeSetup;
+use machinecove_testkit::setup::{Built, FakeSetup};
 use machinecove_testkit::write;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 use world::*;
@@ -576,26 +577,128 @@ fn stopping_while_a_failure_is_cleared_up_is_no_worse() {
     println!("{} pairs of places in one install", places.load(Ordering::SeqCst));
 }
 
-/// With a DLC, whose installer goes as well.
+/// A game and two DLC. All three bring one file that is the same, and the second DLC is all in its `.exe`.
+fn with_two_dlc(delete_installers: bool) -> World {
+    static BUILT: OnceLock<[Built; 3]> = OnceLock::new();
+    let all = BUILT.get_or_init(|| {
+        let second = FakeSetup::gog("56", "Even More Of It").addon_of(GAME).part_size(4000);
+        let second = second.file("DATA/Maps/small.dat", b"small").file("more/end.dat", &noise(5000));
+        let first = dlc().file("data/maps/small.dat", b"small");
+        [built().clone(), first.in_slices(8000).build(), second.build()]
+    });
+    let w = World::with(all);
+    w.delete_installers.set(delete_installers);
+    w
+}
+
+/// Every file and folder of the game with both DLC, as an install that nothing disturbs leaves it.
+fn with_all_of_it() -> &'static Picture {
+    static ALL: OnceLock<Picture> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let w = with_two_dlc(false);
+        let there = picture(&w.install(&Quiet).unwrap().place);
+        assert!(complete().iter().all(|(path, contents)| there.get(path) == Some(contents)));
+        let more = [("data/Maps/more.dat", noise(9000)), ("more/end.dat", noise(5000))];
+        assert!(more.iter().all(|(path, contents)| there[*path].as_ref() == Some(contents)));
+        let notes = ["goggame-55.info", "goggame-56.info"];
+        assert!(notes.iter().all(|path| there.contains_key(*path)));
+        // With the folder "more".
+        assert_eq!(there.len(), complete().len() + 2 + 1 + 2, "{:?}", there.keys());
+        there
+    })
+}
+
+impl World {
+    /// The game with both DLC, or nothing and every file of the installers as it was. Gives whether the game is there.
+    #[track_caller]
+    fn has_all_of_it_or_nothing(&mut self, when: &str) -> bool {
+        let gone = self.forget_deleted();
+        // Compares everything that was there before, the installers too.
+        let added = self.added(when);
+        let top = format!("games/{NAME}");
+        let below = |(path, contents): (&String, &Option<Vec<u8>>)| (format!("{top}/{path}"), contents.clone());
+        let expected: Picture = with_all_of_it().iter().map(below).chain([(top.clone(), None)]).collect();
+        assert!(added.is_empty() || added == expected, "{when}: {:?}", added.keys());
+        let is_there = !added.is_empty();
+        assert!(gone == 0 || (is_there && self.delete_installers.get()), "{when}: {gone} files are gone");
+        assert_eq!(self.finished().len(), usize::from(is_there), "{when}");
+        is_there
+    }
+}
+
+/// A game is never there without a DLC that was ticked.
 #[test]
-fn stopping_at_any_step_with_a_dlc_is_no_worse() {
+fn stopping_at_any_step_with_two_dlc_leaves_all_of_it_or_nothing() {
     hush();
-    for how in [How::Fail, How::StopDead] {
+    for (how, deletes) in [(How::Fail, false), (How::StopDead, false), (How::Fail, true), (How::StopDead, true)] {
+        let (complete, half) = (AtomicU32::new(0), AtomicU32::new(0));
         let steps = for_every_step(|n| {
-            let (w, stop) = (world_with_dlc(), Stop::new(n, how));
-            stop.run(|watch| w.install(watch));
-            let gone = |w: &World| w.installers().iter().filter(|path| !path.exists()).count();
-            let before = gone(&w);
+            let (mut w, stop) = (with_two_dlc(deletes), Stop::new(n, how));
+            let when = format!("{how:?} at {n}, deleting: {deletes}");
+            let result = stop.run(|watch| w.install(watch));
+            // As it was left, before anything looks after it. A name means that all of it is there.
+            let gone = w.installers().iter().filter(|path| !path.exists()).count();
+            if w.place().exists() {
+                assert!(picture(&w.place()) == *with_all_of_it(), "{when}: not all of it is there");
+            }
+            assert!(gone == 0 || w.finished().len() == 1, "{when}: deleted before the game counts");
             w.settle();
-            assert_eq!(gone(&w), before, "{how:?} at {n}");
-            let there = if w.place().exists() { picture(&w.place()) } else { Picture::new() };
-            let is_there = there.get("data/Maps/more.dat") == Some(&Some(noise(9000)))
-                && complete().iter().all(|(path, contents)| there.get(path) == Some(contents));
-            assert!(is_there || (there.is_empty() && before == 0), "{how:?} at {n}: {before} are gone");
+            let is_there = w.has_all_of_it_or_nothing(&when);
+            assert!(is_there || !matches!(result, Some(Ok(_))), "{when}: it says that it is done");
+            assert_eq!(gone, w.installers().iter().filter(|path| !path.exists()).count(), "{when}: gone by itself");
+            complete.fetch_add(u32::from(is_there && stop.was_reached()), Ordering::SeqCst);
+            half.fetch_add(u32::from((1..7).contains(&gone)), Ordering::SeqCst);
+            // Whatever is left, it can be installed now.
+            if !is_there {
+                w.install(&Quiet).unwrap_or_else(|e| panic!("{when}: {e}"));
+                assert!(w.has_all_of_it_or_nothing(&when), "{when}");
+            }
             stop.was_reached()
         });
-        println!("{how:?} with a DLC: {steps} places");
+        let (complete, half) = (complete.into_inner(), half.into_inner());
+        println!(
+            "{how:?}, deleting: {deletes}: {steps} places, {complete} with the game there, {half} with half the installers"
+        );
+        assert!(steps > 40 && complete >= 2 && half == if deletes { 6 } else { 0 }, "{how:?}: {steps}, {half}");
     }
+}
+
+#[test]
+fn stopping_again_while_settling_with_two_dlc_is_no_worse() {
+    hush();
+    let places = AtomicU32::new(0);
+    for (how, deletes) in [(How::Fail, false), (How::StopDead, false), (How::Fail, true), (How::StopDead, true)] {
+        for_every_step(|n| {
+            let mut m = 0;
+            loop {
+                let (mut w, first, second) = (with_two_dlc(deletes), Stop::new(n, How::StopDead), Stop::new(m, how));
+                first.run(|watch| w.install(watch));
+                let _ = second.run(|watch| w.settle_with(watch));
+                let when = format!("dead at {n}, then {how:?} at {m}, deleting: {deletes}");
+                w.settle();
+                w.has_all_of_it_or_nothing(&when);
+                if !second.was_reached() {
+                    return first.was_reached();
+                }
+                places.fetch_add(1, Ordering::SeqCst);
+                m += 1;
+            }
+        });
+    }
+    println!("{} pairs of places", places.load(Ordering::SeqCst));
+}
+
+/// Only what was ordered goes, although the other installer lies beside it.
+#[test]
+fn an_installer_of_a_dlc_that_was_not_ticked_stays() {
+    let mut w = with_two_dlc(true);
+    let left_out = w.setups.remove(2);
+    let done = w.install(&Quiet).unwrap();
+    assert_eq!((done.deleted.len(), done.kept), (6, vec![]));
+    assert!(left_out.exe.exists() && !w.setups[1].exe.exists());
+    assert_eq!(w.forget_deleted(), 6);
+    let there = picture(&done.place);
+    assert!(there.contains_key("data/Maps/more.dat") && !there.contains_key("more"));
 }
 
 /// What the user decided can be interrupted as well.

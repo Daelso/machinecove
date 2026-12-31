@@ -9,7 +9,7 @@ use machinecove_engine::offer::Offer;
 use machinecove_engine::plan::{Change, Choice, Options, Plan, Status, TakeOver, plan};
 use machinecove_engine::scan::{Found, ScanOptions, ScanResult, scan};
 use machinecove_engine::steam::Steam;
-use machinecove_testkit::setup::FakeSetup;
+use machinecove_testkit::setup::{FakeSetup, When};
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, ForeignShortcut, RECENT_USER, gog_notes, write};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -87,7 +87,7 @@ impl World {
 
 #[track_caller]
 fn ready(found: &Found) -> (&Setup, Vec<&str>) {
-    let Some(Offer::Ready { setup, addons }) = &found.installer else { panic!("{found:#?}") };
+    let Some(Offer::Ready { setup, addons, .. }) = &found.installer else { panic!("{found:#?}") };
     (setup, addons.iter().map(|a| a.id.as_str()).collect())
 }
 
@@ -358,6 +358,35 @@ fn a_dlc_alone_says_what_it_belongs_to() {
     w.installed("My Cave", "Dark Cave: Bats", BATS, CAVE);
     let result = w.scan();
     assert_eq!((result.games.len(), result.asides.len()), (1, 2), "{:#?}", result.games);
+}
+
+/// Its notes can be read, so the game it belongs to is known. Everything else about it is not understood.
+#[test]
+fn a_dlc_that_cannot_be_read_is_named_by_its_game() {
+    let w = World::new();
+    let odd = bats().file_when("odd", b"odd", &When::check("SomethingNew('x')"));
+    let exe = w.put(&odd, "Extras", "setup_bats");
+    let is_alone = |found: &Found| matches!(refusal(found), Refusal::Unreadable(why) if why.contains("SomethingNew"));
+    assert!(is_alone(&w.only()), "without its game it has a tile");
+
+    w.put(&cave(), "", "setup_cave");
+    w.put(&cave().version("1.5").build_id("78"), "", "setup_cave_new");
+    w.put(&lake(), "", "setup_lake");
+    let games = w.scan().games;
+    assert_eq!(titles(&games), ["Dark Cave", "Dark Cave", "Deep Lake"]);
+    for (game, count) in games.iter().zip([1, 1, 0]) {
+        let Some(Offer::Ready { addons, unusable, .. }) = &game.installer else { panic!("{game:#?}") };
+        assert_eq!((addons.len(), unusable.len()), (0, count));
+        for one in unusable {
+            assert_eq!((&one.exe, one.title.as_str()), (&exe, "Dark Cave: Bats"));
+            assert!(matches!(&one.refusal, Refusal::Unreadable(why) if why.contains("SomethingNew")));
+        }
+    }
+
+    // A page about another version offers nothing, so there it keeps its tile.
+    fs::remove_file(w.root().join("setup_cave.exe")).unwrap();
+    w.installed("My Cave", "Dark Cave", CAVE, CAVE);
+    assert_eq!(w.scan().games.iter().filter(|found| matches!(found.installer, Some(Offer::No(_)))).count(), 1);
 }
 
 // ---- once per installer

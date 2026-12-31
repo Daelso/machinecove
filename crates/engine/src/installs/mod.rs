@@ -2,6 +2,7 @@
 //! unless the user wants it deleted after a checked install.
 
 mod delete;
+mod fit;
 #[cfg(test)]
 mod order;
 pub mod read;
@@ -10,6 +11,7 @@ mod settle;
 mod steps;
 pub mod unpack;
 
+pub use fit::{Fit, Rival, fits};
 pub use record::WORK_FOLDER;
 pub use settle::{Case, Decision, Installed, Rest, Unsettled, WorkCopy};
 pub use steps::{Done, Installs, Order, Outlook};

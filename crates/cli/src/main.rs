@@ -293,6 +293,11 @@ fn print_installer(found: &Found, offer: &Offer, root: &Path, width: usize, expl
         let file = below(root, &addon.exe);
         say!("      With the DLC {}  |  {file}  |  {}{}", addon.title, version(addon), build(addon));
     }
+    if let Offer::Ready { unusable, .. } = offer {
+        for one in unusable {
+            say!("      The DLC {} cannot go in  |  {}  |  {}", one.title, below(root, &one.exe), one.refusal);
+        }
+    }
 }
 
 /// Everything needed to change Steam's files.

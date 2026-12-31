@@ -7,7 +7,7 @@
 //! Nothing here may depend on code that runs when something is dropped: when the power goes, no code runs.
 
 use super::delete::{Outcome, keep, read_back};
-use super::read::{Contents, Setup};
+use super::read::{Contents, Item, Setup};
 use super::record::{FORMAT, Product, Record, Records, State};
 use super::settle::{must_open, remove_work, sync, trouble};
 use super::unpack::{Kept, OpenInstaller, Progress, unpack};
@@ -396,9 +396,7 @@ fn contents(order: &Order) -> Result<Vec<Contents>> {
     if all.is_empty() {
         return Err(Error::new("There is nothing to install."));
     }
-    let files = all.iter().flat_map(|contents| &contents.files);
-    let files =
-        files.map(|file| GameFile { path: file.path.clone(), size: file.size, checksum: file.checksum.clone() });
+    let files = all.iter().flat_map(names_in);
     let listed: Vec<String> = all.iter().flat_map(|contents| contents.folders.clone()).collect();
     let mut layout = arrange(files.collect(), &listed)
         .map_err(|e| Error::new(format!("These installers do not fit together: {e}")))?;
@@ -414,6 +412,12 @@ fn contents(order: &Order) -> Result<Vec<Contents>> {
         contents.folders = std::mem::take(&mut layout.folders);
     }
     Ok(all)
+}
+
+/// The files, for comparing their names.
+pub(super) fn names_in(contents: &Contents) -> Vec<GameFile> {
+    let name = |file: &Item| GameFile { path: file.path.clone(), size: file.size, checksum: file.checksum.clone() };
+    contents.files.iter().map(name).collect()
 }
 
 /// All folders that these files need or that are listed on their own.

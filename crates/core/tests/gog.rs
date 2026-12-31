@@ -2,7 +2,7 @@
 
 use machinecove_core::gog::Bits::{B32, B64};
 use machinecove_core::gog::{
-    Bits, Choices, Entry, GameFile, Kind, Language, Notes, SetupComponent, SetupTask, SetupType, Wants, When,
+    Bits, Choices, Entry, GameFile, Kind, Language, Notes, SetupComponent, SetupTask, SetupType, Taken, Wants, When,
     WindowsPart, arguments_for_steam, arrange, condition, folder, folder_name, kind, notes, part, program_run,
     safe_path, script_needs_more, size, windows_part,
 };
@@ -474,6 +474,45 @@ fn the_same_file_twice_is_one_file() {
     for other in [file("a/X", 5, "other"), file("a/x", 6, "sum")] {
         let error = arrange(vec![file("a/x", 5, "sum"), other], &[]).unwrap_err().to_string();
         assert!(error.to_lowercase().contains("a/x"), "{error}");
+    }
+}
+
+/// What one installer brings, compared with another one's.
+#[test]
+fn the_first_thing_that_would_replace_another_is_named() {
+    let game = [file("Data/a.txt", 1, "x"), file("play.exe", 5, "p"), file("empty", 0, "md5")];
+    let taken = Taken::by(game.to_vec(), &["Maps/Deep".into()]).unwrap();
+    let clash = |files: &[GameFile], folders: &[&str]| {
+        taken.clash(files, &folders.iter().map(|folder| folder.to_string()).collect::<Vec<_>>())
+    };
+    // The same file, new ones, and the same folders in other capitals.
+    let fine =
+        [file("DATA/A.TXT", 1, "x"), file("data/b", 1, "y"), file("maps/deep/c", 1, "z"), file("EMPTY", 0, "sha1")];
+    assert_eq!(clash(&fine, &["data", "maps/deep/new"]), None);
+    for other in [file("data/A.txt", 1, "y"), file("DATA/a.txt", 2, "x")] {
+        assert_eq!(clash(&[fine[1].clone(), other.clone()], &[]), Some(other.path));
+    }
+    // A file and a folder cannot share a name, whichever it is.
+    assert_eq!(clash(&[file("maps", 1, "x")], &[]).unwrap(), "maps");
+    assert_eq!(clash(&[file("play.exe/x", 1, "x")], &[]).unwrap(), "play.exe/x");
+    assert_eq!(clash(&[], &["Play.exe/more"]).unwrap(), "Play.exe/more");
+}
+
+proptest! {
+    /// The page and the install have to agree about what fits together.
+    #[test]
+    fn what_clashes_cannot_be_arranged(
+        a in proptest::collection::vec(("[abAB](/[abAB]){0,2}", 0..2_u64, "[xy]"), 0..5),
+        b in proptest::collection::vec(("[abAB](/[abAB]){0,2}", 0..2_u64, "[xy]"), 0..5),
+        folders in proptest::collection::vec("[abAB](/[abAB]){0,2}", 0..3),
+    ) {
+        let files = |all: Vec<(String, u64, String)>| -> Vec<GameFile> {
+            all.iter().map(|(path, size, checksum)| file(path, *size, checksum)).collect()
+        };
+        let (a, b) = (files(a), files(b));
+        prop_assume!(arrange(a.clone(), &[]).is_ok() && arrange(b.clone(), &folders).is_ok());
+        let clash = Taken::by(a.clone(), &[]).unwrap().clash(&b, &folders);
+        prop_assert_eq!(clash.is_some(), arrange([a, b].concat(), &folders).is_err());
     }
 }
 

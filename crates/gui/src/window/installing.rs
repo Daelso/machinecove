@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use super::*;
+use crate::installs::Together;
 use crate::session::Core;
 use machinecove_engine::album::Album;
 use machinecove_engine::installs::{Decision, Done, Order};
@@ -299,6 +300,71 @@ fn offered(window: &Window) -> Option<&Order> {
         Act::Installs(InstallsDo::Ask(InstallsAsk::Install(order))) => Some(order),
         _ => None,
     })
+}
+
+// ---- with DLC
+
+fn bats() -> FakeSetup {
+    FakeSetup::gog("2", "Dark Cave: Bats").addon_of("1").file("data/bats", &[1; 3000]).in_slices(2000)
+}
+
+fn lake() -> FakeSetup {
+    FakeSetup::gog("3", "Dark Cave: Lake").addon_of("1").file("data/lake", &[2; 3000])
+}
+
+/// One is for another build, so the user ticks it. All go in together, and with them their installers.
+#[test]
+fn a_game_is_installed_with_the_dlc_that_are_ticked() {
+    let world = World::new(&cave());
+    bats().write(&world.games().join("DLC"), "bats").unwrap();
+    lake().build_id("5").write(&world.games(), "lake").unwrap();
+    let trees = FakeSetup::gog("4", "Dark Cave: Trees").addon_of("1").build_id("5").file("data/trees", b"trees");
+    trees.write(&world.games(), "trees").unwrap();
+    world.set(|settings| settings.delete_installers = true);
+    let mut desk = world.at_the_installer();
+    assert_eq!(offered(&desk.window).unwrap().setups.len(), 2);
+    desk.choose("DLC: 1 of 3");
+    let ticks = |desk: &Desk| desk.window.sheet.rows.iter().filter_map(|row| row.chosen).collect::<Vec<_>>();
+    assert_eq!((desk.labels(), ticks(&desk)), (vec!["Bats", "Lake", "Trees", "Back"], vec![true, false, false]));
+    desk.choose("Lake");
+    // The page stays, and so does the lamp.
+    assert_eq!((ticks(&desk), desk.window.pages.last().unwrap().1), (vec![true, true, false], 1));
+    // Looking through the folders again changes nothing about it.
+    desk.window.session.ask(Ask::Scan);
+    desk.until(|w| w.looking);
+    desk.until(|w| !w.looking);
+    assert_eq!(ticks(&desk), [true, true, false]);
+    desk.window.act(Action::Back);
+    desk.until(|w| offered(w).is_some_and(|order| order.setups.len() == 3));
+    desk.choose("Install");
+    desk.until_over();
+    desk.says("Dark Cave is installed", "Installed with it: Bats, Lake.");
+    desk.says("Dark Cave is installed", "The installer was deleted: ");
+    for (file, contents) in [("level", vec![7; 5000]), ("bats", vec![1; 3000]), ("lake", vec![2; 3000])] {
+        assert_eq!(fs::read(world.place().join("data").join(file)).unwrap(), contents);
+    }
+    assert!(!world.place().join("data/trees").exists());
+    let left: Vec<PathBuf> = world.picture().into_keys().filter(|path| !path.starts_with(world.place())).collect();
+    // Only what was ticked is gone, and no folder.
+    assert_eq!(left, [world.games().join("DLC"), world.games().join("trees.exe")]);
+}
+
+/// Its page would otherwise offer the game with a DLC that is not there any more.
+#[test]
+fn a_dlc_that_disappears_leaves_the_page() {
+    let world = World::new(&cave());
+    let before = world.picture();
+    let exe = lake().write(&world.games(), "lake").unwrap();
+    let mut desk = world.at_the_installer();
+    fs::remove_file(&exe).unwrap();
+    desk.choose("Install");
+    desk.until_over();
+    desk.says("That did not work", "The installer is no longer there: lake.exe. Nothing was installed.");
+    world.assert_as_before(&before, "a DLC is gone");
+    desk.choose("OK");
+    desk.until(|w| offered(w).is_some());
+    assert_eq!(offered(&desk.window).unwrap().setups.len(), 1);
+    assert!(!desk.labels().iter().any(|label| label.starts_with("DLC")));
 }
 
 // ---- cancel
@@ -648,6 +714,11 @@ fn every_ask_has_an_answer_and_none_leaves_gaming_mode() {
     let session = Session::with(world.core(), move |news| drop(send.send(news)));
     let decide = |decision| InstallsAsk::Decide("none".into(), decision);
     for ask in [
+        InstallsAsk::Fits(Box::new(Together {
+            game: order.setups[0].clone(),
+            addons: order.setups.clone(),
+            wants: order.wants.clone(),
+        })),
         InstallsAsk::Outlook(order.clone()),
         InstallsAsk::Outlook(gone.clone()),
         InstallsAsk::Unsettled,
@@ -668,6 +739,9 @@ fn every_ask_has_an_answer_and_none_leaves_gaming_mode() {
                     if matches!(*also, InstallsNews::Unsettled(_)) && !matches!(ask, InstallsAsk::Unsettled) => {}
                 News::Installs(answer) => {
                     let fits = match &ask {
+                        InstallsAsk::Fits(all) => {
+                            matches!(&*answer, InstallsNews::Fits(a, f) if a == all && f.len() == 1)
+                        }
                         InstallsAsk::Outlook(order) => matches!(&*answer, InstallsNews::Outlook(o, _) if o == order),
                         InstallsAsk::Unsettled => matches!(*answer, InstallsNews::Unsettled(_)),
                         InstallsAsk::End(_) => matches!(*answer, InstallsNews::End(_)),
