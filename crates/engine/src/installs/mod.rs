@@ -1,7 +1,14 @@
 //! Installing GOG games from their offline installers. An installer is only ever read, never run.
 
 pub mod read;
+mod record;
+mod settle;
+mod steps;
 pub mod unpack;
+
+pub use record::WORK_FOLDER;
+pub use settle::{Case, Decision, Installed, Unsettled, WorkCopy};
+pub use steps::{Done, Installs, Order, Outlook};
 
 use crate::Result;
 use std::sync::Once;
@@ -31,7 +38,16 @@ pub enum Step {
     CleaningUp,
 }
 
-/// Hears of every step before it is taken, for the user and for Cancel. An error stops the work right there.
+impl Step {
+    /// Whether Cancel may stop the work here. While a game gets its place it may not, and clearing up is what Cancel
+    /// leads to.
+    pub fn can_stop(self) -> bool {
+        !matches!(self, Self::Placing | Self::CleaningUp)
+    }
+}
+
+/// Hears of every step before it is taken, for the user and for Cancel. An error stops the work right there, so Cancel
+/// must only be one where [`Step::can_stop`] says so.
 ///
 /// It is always called in the thread that asked for the work, and a panic in it is never caught.
 pub trait Watch {

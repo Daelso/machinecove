@@ -6,6 +6,7 @@
 use crate::library::GogStart;
 use crate::tree::{Tree, What};
 use machinecove_core::gog::{Notes, Task, arguments_for_steam, notes, same_in_any_case};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,13 @@ pub(crate) struct Gog {
 pub(crate) fn is_notes(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with("goggame-") && name.ends_with(".info")
+}
+
+/// Everything GOG's notes directly in this folder say. Empty also if the folder cannot be read.
+pub(crate) fn notes_in(place: &Path) -> Vec<Notes> {
+    let names =
+        fs::read_dir(place).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+    Gog::read(place, names.filter(|name| is_notes(name)).collect()).notes
 }
 
 impl Gog {

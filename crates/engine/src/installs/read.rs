@@ -16,6 +16,7 @@ use machinecove_core::gog::{
     self, Bits, Choices, Condition, Entry, GameFile, Kind, Language, Notes, SetupComponent, SetupTask, SetupType,
     Wants, When, WindowsPart, shown,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs::{self, File, Metadata};
@@ -114,7 +115,7 @@ impl fmt::Display for Concern {
 }
 
 /// A file as it was when it was looked at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     pub path: PathBuf,
     pub size: u64,

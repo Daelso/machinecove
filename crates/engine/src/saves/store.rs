@@ -304,7 +304,7 @@ fn mark(folder: &Path) -> io::Result<String> {
     Ok(id)
 }
 
-pub(super) fn random_id() -> io::Result<String> {
+pub(crate) fn random_id() -> io::Result<String> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(hex(&bytes))

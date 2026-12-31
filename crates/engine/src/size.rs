@@ -35,7 +35,11 @@ pub fn size_in_words(bytes: u64) -> String {
 
 /// Fails if this much does not fit, with something to spare.
 pub(crate) fn must_fit(path: &Path, bytes: u64, free: &dyn Fn(&Path) -> Result<u64>) -> Result<()> {
-    let (needed, free) = (bytes.saturating_add(RESERVE), free(path)?);
+    must_be_free(path, bytes.saturating_add(RESERVE), free(path)?)
+}
+
+/// Fails if less is free than needed.
+pub(crate) fn must_be_free(path: &Path, needed: u64, free: u64) -> Result<()> {
     if free < needed {
         return Err(Error::at(
             path,
@@ -43,4 +47,24 @@ pub(crate) fn must_fit(path: &Path, bytes: u64, free: &dyn Fn(&Path) -> Result<u
         ));
     }
     Ok(())
+}
+
+/// The largest file that a file system of this kind can hold, if that is less than a game may need.
+pub(crate) fn largest_file(kind: u64) -> Option<u64> {
+    // The same number for every kind of FAT but exFAT, which has no such limit.
+    const FAT: u64 = 0x4d44;
+    (kind == FAT).then_some(u64::from(u32::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_fat_has_a_limit_that_matters() {
+        const EXFAT: u64 = 0x2011_bab0;
+        const EXT4: u64 = 0xef53;
+        assert_eq!(largest_file(0x4d44), Some(4_294_967_295));
+        assert_eq!((largest_file(EXFAT), largest_file(EXT4)), (None, None));
+    }
 }

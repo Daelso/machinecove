@@ -57,6 +57,13 @@ impl Tree {
         &self.path
     }
 
+    /// A folder in this one, as a tree of its own. A link will not do.
+    pub fn below(&self, path: &str) -> Result<Self> {
+        let folder = self.folder(path)?;
+        let device = rustix::fs::fstat(&folder)?.st_dev;
+        Ok(Self { root: folder, path: self.path.join(path), device })
+    }
+
     /// The drive this folder is on.
     pub fn device(&self) -> u64 {
         self.device
@@ -473,6 +480,7 @@ mod tests {
             assert!(tree.move_new(name, "elsewhere").is_err(), "{name}");
         }
         assert!(tree.read("folder/x.sav").is_err() && tree.stat("folder/x.sav").is_err());
+        assert!(tree.below("folder").is_err() && tree.below("file").is_err());
         assert!(tree.create("folder/new", 0o600).is_err() && tree.create_folder("folder/new").is_err());
         assert!(tree.remove("folder/x.sav").is_err());
         assert!(tree.move_new("a/b/x.sav", "folder/y.sav").is_err());
@@ -480,6 +488,16 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("outside/b/x.sav")).unwrap(), b"outside");
         assert_eq!(fs::read_dir(dir.path().join("outside/b")).unwrap().count(), 1);
         assert_eq!(text(&tree, "a/b/x.sav"), "inside");
+    }
+
+    #[test]
+    fn a_folder_can_be_a_tree_of_its_own() {
+        let (dir, tree) = world();
+        let below = tree.below("a/b").unwrap();
+        assert_eq!((below.path(), below.device()), (dir.path().join("root/a/b").as_path(), tree.device()));
+        fs::rename(dir.path().join("root/a"), dir.path().join("root/c")).unwrap();
+        assert_eq!(text(&below, "x.sav"), "inside");
+        assert!(tree.below("a").is_err() && tree.below("..").is_err());
     }
 
     #[test]
