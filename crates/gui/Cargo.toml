@@ -11,12 +11,14 @@ publish.workspace = true
 clap.workspace = true
 gilrs.workspace = true
 image.workspace = true
+jiff.workspace = true
 machinecove-core.workspace = true
 machinecove-engine.workspace = true
 slint.workspace = true
 
 [dev-dependencies]
 machinecove-testkit.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [build-dependencies]

@@ -1,6 +1,7 @@
 //! The pages of the side panel: what each one lists, and what choosing a row does. No drawing here.
 
 use crate::intro::{self, Stop};
+use crate::saves::{self, SavesPage};
 use crate::session::{Entry, Game, State, View, name, start_of, tool_name};
 use machinecove_core::launch::{self, Stand, Switch};
 use machinecove_engine::art::{Look, Match, Pick};
@@ -8,6 +9,9 @@ use machinecove_engine::errand::Errand;
 use machinecove_engine::plan::Choice;
 use machinecove_engine::settings::Settings;
 use std::path::{Path, PathBuf};
+
+/// Where SteamOS and other systems show drives.
+pub const MEDIA: &str = "/run/media";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
@@ -41,6 +45,8 @@ pub enum Page {
     CoverGrids(String, u32, String),
     CoverSearch(String),
     Key,
+    /// Save backups.
+    Saves(SavesPage),
     Note {
         title: String,
         text: String,
@@ -67,6 +73,7 @@ pub enum Act {
     Search(String),
     TakeKey,
     ForgetKey,
+    Saves(saves::Do),
     /// Close the introduction, and do not open it by itself again.
     EndIntro,
     Quit,
@@ -148,6 +155,7 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
             rows: vec![Row::new("Type a name", "", Act::Search(key.clone()))],
         },
         Page::Key => key_page(view),
+        Page::Saves(page) => saves::sheet(page, view)?,
         Page::Note { title, text } => {
             Sheet { title: title.clone(), text: text.clone(), rows: vec![Row::new("OK", "", Act::Back)] }
         }
@@ -242,6 +250,7 @@ fn main_menu(view: &View) -> Sheet {
     rows.push(Row::choice("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
     let key = if view.has_key { "In use" } else { "For more pictures" };
     rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
+    rows.extend(saves::menu_rows(view));
     if !view.undo.is_empty() {
         rows.push(Row::new("Take back the last change", listed(&view.undo), Act::Open(Page::Undo)));
     }
@@ -284,6 +293,7 @@ fn game(entry: &Entry, view: &View) -> Sheet {
     let line = launch_line(game, &view.settings);
     let line = if line.is_empty() { "None" } else { line };
     sheet.rows.push(Row::new("Launch options", line, Act::Open(Page::Launch(key()))));
+    sheet.rows.extend(saves::row(entry, view));
     sheet.rows.push(match (entry.state, entry.ticked) {
         (State::Managed, true) => Row::new("Take out of Steam", "The game and its saves stay", include(false)),
         (State::Managed, false) => Row::new("Keep in Steam", "", include(true)),
@@ -473,16 +483,23 @@ pub fn starting_places() -> Vec<PathBuf> {
     if let Ok(home) = machinecove_engine::here::home() {
         places.extend([home.join("Downloads"), home.join("Games"), home].into_iter().filter(|p| p.is_dir()));
     }
-    for drive in subfolders(Path::new("/run/media")) {
-        // Either the drive itself, or a user's folder that holds drives.
-        let inner = subfolders(&drive);
-        let is_users = std::env::var("USER").is_ok_and(|u| name(&drive) == u);
-        places.extend(if is_users { inner } else { vec![drive] });
-    }
+    places.extend(drives());
     places
 }
 
-fn subfolders(at: &Path) -> Vec<PathBuf> {
+/// SD cards and other drives.
+pub fn drives() -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for drive in subfolders(Path::new(MEDIA)) {
+        // Either the drive itself, or a user's folder that holds drives.
+        let inner = subfolders(&drive);
+        let is_users = std::env::var("USER").is_ok_and(|u| name(&drive) == u);
+        all.extend(if is_users { inner } else { vec![drive] });
+    }
+    all
+}
+
+pub fn subfolders(at: &Path) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(at)
         .into_iter()
         .flatten()
@@ -561,6 +578,8 @@ mod tests {
             tool: "proton_experimental".into(),
             launch: Launch::default(),
             look: Look::default(),
+            app_id: None,
+            shared_by: vec![],
         };
         let (key, title) = ("/games/Ox".to_string(), "Ox".to_string());
         Entry { key, title, about: String::new(), source: Source::None, state, ticked, game: Some(game) }

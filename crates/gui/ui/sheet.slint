@@ -40,6 +40,7 @@ export component Sheet inherits Rectangle {
     in property <string> typing-help;
     in property <string> typing-does;
     in property <bool> busy;
+    in property <bool> can-stop;
     callback chosen(int);
     callback pointed(int);
     callback typed(string);
@@ -200,7 +201,7 @@ export component Sheet inherits Rectangle {
             spacing: 26 * u;
             alignment: start;
             if !root.busy: Hint { u: root.u; pad: "A"; key: "Enter"; keyboard: root.keyboard; does: root.typing ? root.typing-does : "Choose"; }
-            if !root.busy: Hint { u: root.u; pad: "B"; key: "Esc"; keyboard: root.keyboard; does: "Back"; }
+            if !root.busy || root.can-stop: Hint { u: root.u; pad: "B"; key: "Esc"; keyboard: root.keyboard; does: root.busy ? "Cancel" : "Back"; }
         }
     }
 }

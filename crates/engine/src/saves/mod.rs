@@ -181,8 +181,6 @@ pub struct Comparison {
     pub surplus: Vec<PathBuf>,
     /// Places of the backup that the user has not chosen here, and that the list does not name for this game.
     pub unfamiliar: Vec<Place>,
-    /// How many programs and parts of programs are in the backup.
-    pub programs: usize,
 }
 
 /// Why something could not be done.
@@ -514,10 +512,6 @@ impl Saves<'_> {
         {
             familiar.extend(entry.places.iter().cloned());
         }
-        let is_program = |path: &str| {
-            let end = path.rsplit_once('.').map(|(_, end)| end.to_lowercase()).unwrap_or_default();
-            ["exe", "dll", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "so", "sh"].contains(&end.as_str())
-        };
         let spot = self.spot()?;
         Ok(Comparison {
             files: haul.files.len(),
@@ -530,7 +524,6 @@ impl Saves<'_> {
                 spot.surplus(game.app_id, 1)?.into_iter().filter(|f| *f != backup.file).collect()
             },
             unfamiliar: details.places.iter().filter(|p| !familiar.contains(p)).cloned().collect(),
-            programs: details.files.iter().filter(|f| is_program(&f.path)).count(),
         })
     }
 

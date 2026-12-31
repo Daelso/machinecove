@@ -7,8 +7,10 @@ use crate::intro::{self, Stop};
 use crate::menu::{self, Act, Page, Sheet};
 use crate::pad::Action;
 use crate::picker::{About, Does, Picker};
+use crate::saves::{Do, SavesAsk, SavesNews, SavesPage};
 use crate::session::{Ask, Entry, News, Session, State, View};
 use crate::ui::{App, Heading, Pic, Row, Tile};
+use machinecove_core::saves::Place;
 use machinecove_engine::art::painted;
 use machinecove_engine::settings::Settings;
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Timer, VecModel};
@@ -60,6 +62,8 @@ pub struct Window {
     /// The view does not yet show what is in the folders.
     behind: bool,
     busy: Option<String>,
+    /// What the user waits for can still be cancelled.
+    can_stop: bool,
     /// The open picture pages.
     pickers: Vec<Picker>,
     tickets: u64,
@@ -106,6 +110,7 @@ impl Window {
             looking: false,
             behind: false,
             busy: None,
+            can_stop: false,
             pickers: Vec::new(),
             tickets: 0,
             pics,
@@ -119,6 +124,11 @@ impl Window {
 
     pub fn act(&mut self, action: Action) {
         if self.busy.is_some() {
+            if self.can_stop && action == Action::Back {
+                self.session.stop();
+                (self.busy, self.can_stop) = (Some("Cancelling".into()), false);
+                self.show_sheet();
+            }
             return;
         }
         if self.typing.is_some() {
@@ -226,6 +236,10 @@ impl Window {
         if page == Page::Intro(Stop::Ready) {
             self.save_introduced();
         }
+        if let Page::Game(key) = &page {
+            // Backups may have come or gone since the last time.
+            self.view.saves.forget(key);
+        }
         self.pages.push((page, 0));
         self.show_sheet();
     }
@@ -307,6 +321,22 @@ impl Window {
             }
             Act::TakeKey => self.session.ask(Ask::TakeKey),
             Act::ForgetKey => self.session.ask(Ask::ForgetKey),
+            Act::Saves(Do::Ask(ask)) => {
+                if matches!(self.pages.last(), Some((Page::Saves(SavesPage::DriveMissing(..)), _))) {
+                    self.pages.pop();
+                }
+                self.ask_about_saves(ask);
+            }
+            Act::Saves(Do::Tick(key, place)) => {
+                self.view.saves.tick(&key, &place);
+                self.follow(&place);
+            }
+            Act::Saves(Do::Add(key, place)) => {
+                let choose = |p: &Page| matches!(p, Page::Saves(SavesPage::Choose(_)));
+                let at = self.pages.iter().rposition(|(p, _)| choose(p)).map_or(0, |at| at + 1);
+                self.pages.truncate(at);
+                self.ask_about_saves(SavesAsk::Measure(key, place));
+            }
             Act::EndIntro => {
                 self.save_introduced();
                 self.pages.clear();
@@ -319,6 +349,21 @@ impl Window {
                 let _ = slint::quit_event_loop();
             }
             Act::Nothing => {}
+        }
+    }
+
+    fn ask_about_saves(&mut self, ask: SavesAsk) {
+        self.busy = ask.busy().map(Into::into);
+        self.show_sheet();
+        self.session.ask(Ask::Saves(ask));
+    }
+
+    /// Keeps the lamp on the row of this place when a row above it came or went.
+    fn follow(&mut self, place: &Place) {
+        self.show_sheet();
+        let is_it = |act: &Act| matches!(act, Act::Saves(Do::Tick(_, p)) if p == place);
+        if let Some(row) = self.sheet.rows.iter().position(|r| is_it(&r.act)) {
+            self.point(row);
         }
     }
 
@@ -641,6 +686,7 @@ impl Window {
     fn show_sheet(&mut self) {
         let Some(app) = self.app.upgrade() else { return };
         (self.view.looking, self.view.keyboard) = (self.behind, app.get_keyboard());
+        self.view.now = jiff::Zoned::now();
         if let Some(text) = &self.busy {
             self.sheet = Sheet { title: text.clone(), text: String::new(), rows: Vec::new() };
         } else {
@@ -654,11 +700,17 @@ impl Window {
                 self.pages.pop();
             }
         }
+        if let Some((page, _)) = self.pages.last().filter(|_| self.busy.is_none()) {
+            for ask in self.view.saves.wants(page) {
+                self.session.ask(Ask::Saves(ask));
+            }
+        }
         self.sync_pickers();
         self.draw_pictures();
         let open = self.busy.is_some() || !self.pages.is_empty() && !self.has_pictures();
         app.set_sheet_open(open);
         app.set_busy(self.busy.is_some());
+        app.set_can_stop(self.busy.is_some() && self.can_stop);
         app.set_typing(self.typing.is_some());
         let (does, help) = match self.typing {
             Some(Typing::Search(_)) => ("Search", "Enter searches."),
@@ -701,9 +753,17 @@ impl Window {
                 }
             }
             News::Busy(text) => {
-                self.busy = text;
+                (self.busy, self.can_stop) = (text, false);
                 self.show_sheet();
             }
+            News::Step { text, can_stop } => {
+                // One that was sent before the user cancelled says nothing new.
+                if self.busy.as_deref() != Some("Cancelling") || !can_stop {
+                    (self.busy, self.can_stop) = (Some(text), can_stop);
+                    self.show_sheet();
+                }
+            }
+            News::Saves(news) => self.hear_of_saves(*news),
             News::Note { title, text } => {
                 (self.busy, self.behind) = (None, false);
                 self.pages.truncate(self.base());
@@ -740,9 +800,44 @@ impl Window {
         }
     }
 
+    fn hear_of_saves(&mut self, news: SavesNews) {
+        match news {
+            SavesNews::Done { key, title, text, worked } => {
+                (self.busy, self.can_stop) = (None, false);
+                match &key {
+                    Some(key) => self.view.saves.forget(key),
+                    None => self.view.saves.forget_all(),
+                }
+                if worked {
+                    // What the open pages were about has changed, up to the one that stays true.
+                    let stays = |p: &Page| !matches!(p, Page::Saves(page) if !matches!(page, SavesPage::Game(_) | SavesPage::Spot | SavesPage::List));
+                    let left = self.pages.iter().position(|(p, _)| !stays(p)).unwrap_or(self.pages.len());
+                    self.pages.truncate(left);
+                }
+                if text.is_empty() {
+                    self.show_sheet();
+                } else {
+                    self.open(Page::Note { title, text });
+                }
+            }
+            SavesNews::DriveMissing(path, again) => {
+                (self.busy, self.can_stop) = (None, false);
+                self.open(Page::Saves(SavesPage::DriveMissing(path, Box::new(again))));
+            }
+            news => {
+                if matches!(news, SavesNews::Measured(..)) {
+                    (self.busy, self.can_stop) = (None, false);
+                }
+                self.view.saves.hear(news);
+                self.show_sheet();
+            }
+        }
+    }
+
     fn take(&mut self, mut view: View) {
         // This window is where choices are made, and there may be newer ones by now.
         view.settings = self.view.settings.clone();
+        view.saves = std::mem::take(&mut self.view.saves);
         let first = !std::mem::replace(&mut self.ready, true);
         self.behind = false;
         let lit = self.lit().map(|e| e.key.clone());
