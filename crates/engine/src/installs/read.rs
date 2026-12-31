@@ -334,7 +334,7 @@ struct Remembered {
 }
 
 impl Memory {
-    const MOST: usize = 100;
+    const MOST: usize = 500;
     const MOST_BYTES: usize = 32 * 1024 * 1024;
 
     /// How many installers are remembered.

@@ -318,3 +318,15 @@ fn a_folder_can_be_judged_under_another_name_at_once() {
     note(&place, "The Moon Quest", ID, ID, Some(("MoonQuest.exe", "", "")));
     assert_eq!(judge(&place, "Moon Quest").title.text, "The Moon Quest");
 }
+
+/// It is what is left after an installer was deleted from a folder of its own.
+#[test]
+fn a_folder_that_was_just_emptied_is_not_copying() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Dark Cave/extras")).unwrap();
+    let verdict = || scan(&[dir.path().to_path_buf()], &ScanOptions::default())[0].games[0].detection.verdict.clone();
+    assert_eq!(verdict(), Verdict::NoProgram);
+    // The first file of a game that somebody copies need not be a program.
+    write(dir.path().join("Dark Cave/extras/music.dat"), b"music").unwrap();
+    assert!(matches!(verdict(), Verdict::StillCopying(_)));
+}

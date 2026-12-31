@@ -247,7 +247,7 @@ impl Listing {
         let mut out = Self::default();
         let noted = options.noted.around(place);
         let mut queue = VecDeque::from([(place.to_path_buf(), 0, noted.itself())]);
-        let mut seen = 0;
+        let (mut seen, mut has_files) = (0, false);
         while let Some((dir, depth, note)) = queue.pop_front() {
             if out.changed.is_none() && dir.metadata().is_ok_and(|m| is_fresh(&m, options, note)) {
                 out.changed = Some(name_of(&dir));
@@ -268,6 +268,7 @@ impl Listing {
                     return out;
                 }
                 let (Ok(kind), path) = (entry.file_type(), entry.path()) else { continue };
+                has_files |= !kind.is_dir();
                 // An unfinished install is no game, wherever it lies.
                 if name_of(&path).starts_with(WORK_FOLDER) {
                     continue;
@@ -301,6 +302,10 @@ impl Listing {
                     }
                 }
             }
+        }
+        if !has_files && !out.incomplete {
+            // Something was taken out of it, or nothing has arrived yet.
+            out.changed = None;
         }
         out.programs.sort();
         out

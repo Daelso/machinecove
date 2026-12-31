@@ -732,11 +732,12 @@ fn only_so_many_installers_are_remembered() {
     let folder = tempfile::tempdir().unwrap();
     let built = game().file("a", b"a").build();
     let memory = Memory::default();
-    for n in 0..150 {
+    for n in 0..510 {
         let exe = built.write(folder.path(), &format!("setup_{n}")).unwrap();
         read(&exe, Duration::ZERO, &memory).unwrap();
     }
-    assert_eq!(memory.count(), 100);
+    // Some people have hundreds. If a scan has more than are kept, it reads every one of them again.
+    assert_eq!(memory.count(), 500);
 }
 
 // ---- hostile files
