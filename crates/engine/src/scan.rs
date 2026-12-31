@@ -1,5 +1,6 @@
 //! Walks game folders. Only names, sizes and .exe headers are read; nothing is run or changed.
 
+use crate::files::is_recent;
 use crate::gog::{Gog, is_notes};
 use crate::library::GogStart;
 use crate::{Error, Result};
@@ -8,11 +9,11 @@ use machinecove_core::gog::Notes;
 use machinecove_core::pe;
 use machinecove_core::title::{Title, choose, from_gog};
 use std::collections::{BTreeSet, VecDeque};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 const MAX_DEPTH: usize = 6;
 const MAX_ENTRIES: usize = 50_000;
@@ -105,7 +106,7 @@ pub fn judge(place: &Path, title: &str) -> Found {
 fn loose_program(path: &Path, options: &ScanOptions) -> Found {
     let listing = Listing {
         programs: vec![path.to_path_buf()],
-        changed: path.metadata().is_ok_and(|m| is_recent(&m, options)).then(|| name_of(path)),
+        changed: path.metadata().is_ok_and(|m| is_recent(&m, options.settle)).then(|| name_of(path)),
         ..Listing::default()
     };
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -179,7 +180,7 @@ impl Listing {
         let mut queue = VecDeque::from([(place.to_path_buf(), 0)]);
         let mut seen = 0;
         while let Some((dir, depth)) = queue.pop_front() {
-            if out.changed.is_none() && dir.metadata().is_ok_and(|m| is_recent(&m, options)) {
+            if out.changed.is_none() && dir.metadata().is_ok_and(|m| is_recent(&m, options.settle)) {
                 out.changed = Some(name_of(&dir));
             }
             let Ok(entries) = fs::read_dir(&dir) else {
@@ -205,7 +206,7 @@ impl Listing {
                     }
                 } else if kind.is_file() {
                     if is_exe(&path) {
-                        if out.changed.is_none() && entry.metadata().is_ok_and(|m| is_recent(&m, options)) {
+                        if out.changed.is_none() && entry.metadata().is_ok_and(|m| is_recent(&m, options.settle)) {
                             out.changed = Some(name_of(&path));
                         }
                         out.programs.push(path);
@@ -308,22 +309,6 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
     let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
     done.sort_by_key(|(at, _)| *at);
     done.into_iter().map(|(_, r)| r).collect()
-}
-
-/// Copying tools such as WinSCP keep the original "modified" time, so on Linux this uses the time
-/// the file last changed on this machine.
-fn is_recent(meta: &Metadata, options: &ScanOptions) -> bool {
-    if options.settle.is_zero() {
-        return false;
-    }
-    #[cfg(unix)]
-    let changed = {
-        use std::os::unix::fs::MetadataExt;
-        u64::try_from(meta.ctime()).ok().map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s))
-    };
-    #[cfg(not(unix))]
-    let changed = meta.modified().ok();
-    changed.and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < options.settle)
 }
 
 fn extension(path: &Path) -> String {
