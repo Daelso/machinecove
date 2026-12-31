@@ -13,7 +13,7 @@ use machinecove_engine::errand::{self, Errand};
 use machinecove_engine::here;
 use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
-use machinecove_engine::plan::{Change, Plan, Status};
+use machinecove_engine::plan::{Change, Launch, Plan, Status};
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
 use machinecove_engine::settings::Settings;
 use machinecove_engine::steam::{Steam, Tool};
@@ -104,6 +104,7 @@ pub struct Game {
     pub exe: Option<PathBuf>,
     pub programs: Vec<PathBuf>,
     pub tool: String,
+    pub launch: Launch,
     pub look: Look,
 }
 
@@ -167,11 +168,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(news: impl Fn(News) + Send + 'static) -> Result<Self> {
+    /// Also gives the settings as they were found. The window must start with these: it saves what it has.
+    pub fn start(news: impl Fn(News) + Send + 'static) -> Result<(Self, Settings)> {
         let (send, receive) = channel();
         let data = here::data_folder()?;
         let settings = Settings::load(&here::settings_file(&data))?;
-        let lookups = Lookups::new(settings.lookups);
+        let (lookups, found) = (Lookups::new(settings.lookups), settings.clone());
         let mut core = Core {
             settings,
             album: Album::new(&data, &here::cache_folder()?, &lookups),
@@ -199,7 +201,7 @@ impl Session {
                 }
             }
         });
-        Ok(Self { send, lookups })
+        Ok((Self { send, lookups }, found))
     }
 
     /// The switch that all parts of the window share.
@@ -557,6 +559,7 @@ fn entries(
                     exe: g.exe.clone(),
                     programs: g.programs.clone(),
                     tool: g.tool.clone(),
+                    launch: g.launch.clone(),
                     look,
                 }),
             }
@@ -583,11 +586,20 @@ pub fn tool_name(tools: &[Tool], name: &str) -> String {
     tools.iter().find(|t| t.name == name).map_or(name, |t| &t.display_name).to_string()
 }
 
+/// As much of a long line as fits in a list.
+fn start_of(line: &str) -> String {
+    let start: String = line.chars().take(90).collect();
+    if start.len() < line.len() { format!("{start}…") } else { start }
+}
+
 fn in_words(changes: &[Change], tools: &[Tool]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut icons = 0;
     for change in changes {
         lines.push(match change {
+            Change::Add { title, launch_options, .. } if !launch_options.is_empty() => {
+                format!("Add {title} with these options: {}", start_of(launch_options))
+            }
             Change::Add { title, .. } => format!("Add {title}"),
             Change::Update { title, field: Field::Name, to, .. } => format!("Rename {title} to {to}"),
             // This comes along with a change of program.
@@ -600,7 +612,12 @@ fn in_words(changes: &[Change], tools: &[Tool]) -> Vec<String> {
             Change::Update { title, field: Field::Exe, to, .. } => {
                 format!("Start {title} with {}", name(Path::new(to.trim_matches('"'))))
             }
-            Change::Update { title, .. } => format!("Change {title}"),
+            Change::Update { title, field: Field::LaunchOptions, to, .. } if to.is_empty() => {
+                format!("Start {title} without launch options")
+            }
+            Change::Update { title, field: Field::LaunchOptions, to, .. } => {
+                format!("Start {title} with these options: {}", start_of(to))
+            }
             Change::TakeOver { title, .. } => format!("Manage {title}"),
             Change::SetTool { title, to, .. } => format!("Use {} for {title}", tool_name(tools, to)),
             Change::Remove { title, .. } => format!("Take {title} out of Steam"),

@@ -103,7 +103,7 @@ below it.
 |---|---|---|
 | D-pad | Arrow keys | Look around |
 | A | Enter | Tick a game, or leave it out |
-| Y | O | Change title, cover, program or Proton |
+| Y | O | Change title, cover, program, Proton or launch options |
 | X | X | Add the ticked games to Steam |
 | ☰ | Esc | Menu |
 
@@ -136,8 +136,10 @@ next start.
 
 ## If something goes wrong
 
-- **A game does not start.** Press **Y** on it and check **Program** first, then try another **Proton** version. Some
-  games need extra parts of Windows, which MachineCove does not install.
+- **A game does not start.** Press **Y** on it and check **Program** first, then try another **Proton** version. Under
+  **Launch options**, "Older graphics mode" helps some games that stay black, and "Write a log file" shows what went
+  wrong. Some games need extra parts of Windows, which MachineCove does not install.
+- **Mods do not load.** Turn on **Y** → Launch options → "Load mods from the game folder".
 - **Needs installing.** Only an installer was found. MachineCove never runs one. Install the game first, then point
   MachineCove at the installed folder.
 - **Not ready.** Files are still arriving, or changed less than a minute ago.

@@ -154,6 +154,7 @@ mod tests {
     use crate::covers::Source;
     use crate::session::{Entry, Game};
     use machinecove_engine::art::Look;
+    use machinecove_engine::plan::Launch;
     use machinecove_engine::steam::Tool;
 
     fn labels(sheet: &Sheet) -> Vec<&str> {
@@ -175,8 +176,14 @@ mod tests {
 
     fn entry(state: State) -> Entry {
         let (key, title) = ("/games/Ox".to_string(), "Ox".to_string());
-        let game =
-            Game { place: "/games/Ox".into(), exe: None, programs: vec![], tool: String::new(), look: Look::default() };
+        let game = Game {
+            place: "/games/Ox".into(),
+            exe: None,
+            programs: vec![],
+            tool: String::new(),
+            launch: Launch::default(),
+            look: Look::default(),
+        };
         Entry { key, title, about: String::new(), source: Source::None, state, ticked: true, game: Some(game) }
     }
 

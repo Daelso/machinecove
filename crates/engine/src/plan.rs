@@ -50,6 +50,8 @@ pub struct Choice {
     pub title: Option<String>,
     pub exe: Option<PathBuf>,
     pub tool: Option<String>,
+    /// Steam's launch options. Empty means none.
+    pub launch: Option<String>,
     /// Add it even if it is uncertain, was removed in Steam or was added by hand; or never add it.
     pub include: Option<bool>,
     pub look: Look,
@@ -71,6 +73,14 @@ pub enum Status {
     NotReady(String),
 }
 
+/// The launch options of a game.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub line: String,
+    /// The user changed them in Steam, so they stay as they are there.
+    pub is_theirs: bool,
+}
+
 /// One game found in the folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -78,6 +88,7 @@ pub struct Listed {
     pub title: String,
     pub exe: Option<PathBuf>,
     pub tool: String,
+    pub launch: Launch,
     pub programs: Vec<PathBuf>,
     pub status: Status,
     /// Whether this plan adds it, takes it over or already manages it.
@@ -283,10 +294,27 @@ impl Planner<'_> {
     fn list(&mut self, found: &Found, title: &str, status: Status, included: bool) {
         let known = self.library.games.iter().find(|g| g.place == found.place);
         let exe = known.map(|g| g.exe_edit.as_ref().unwrap_or(&g.exe)).or(found.exe.as_ref()).cloned();
-        let choice = self.options.choices.get(&found.place).and_then(|c| c.tool.clone());
+        let choice = self.options.choices.get(&found.place);
+        let launch = self.launch(known, choice, &status);
+        let choice = choice.and_then(|c| c.tool.clone());
         let tool = known.and_then(|g| g.tool_edit.clone()).or(choice).unwrap_or_else(|| self.default_tool.clone());
         let (place, programs) = (found.place.clone(), found.programs.clone());
-        self.games.push(Listed { place, title: title.into(), exe, tool, programs, status, included });
+        self.games.push(Listed { place, title: title.into(), exe, tool, launch, programs, status, included });
+    }
+
+    /// The options a game will have after this plan. Asked before the plan touches its shortcut.
+    fn launch(&self, known: Option<&Game>, choice: Option<&Choice>, status: &Status) -> Launch {
+        let in_steam = |id| self.shortcuts.find(id).map(|s| s.launch_options);
+        let ours = |line| Launch { line, is_theirs: false };
+        let chosen = choice.and_then(|c| c.launch.clone());
+        let Some(game) = known else {
+            let by_hand = if let Status::ByHand(id) = status { in_steam(*id) } else { None };
+            return ours(chosen.or(by_hand).unwrap_or_default());
+        };
+        match (in_steam(game.app_id), game.written.get(&self.user)) {
+            (Some(now), Some(written)) if now != written.launch_options => Launch { line: now, is_theirs: true },
+            _ => ours(game.launch_options.clone()),
+        }
     }
 
     fn consider(&mut self, found: &Found) -> Result<()> {
@@ -312,6 +340,9 @@ impl Planner<'_> {
                 game.title_edit = choice.title.or(game.title_edit.take());
                 game.exe_edit = choice.exe.filter(|e| e.is_file()).or(game.exe_edit.take());
                 game.tool_edit = choice.tool.or(game.tool_edit.take());
+                if let Some(line) = choice.launch {
+                    game.launch_options = line;
+                }
             }
             return self.refresh(at, found, choice.include);
         }
@@ -372,7 +403,7 @@ impl Planner<'_> {
             exe_size: found.exe_size,
             product: found.product.clone(),
             title: found.title.text.clone(),
-            launch_options: String::new(),
+            launch_options: choice.launch.unwrap_or_default(),
             title_edit: choice.title,
             exe_edit: choice.exe.filter(|e| e.is_file()),
             tool_edit: choice.tool,
@@ -586,7 +617,7 @@ impl Planner<'_> {
             exe_size: exe.metadata().map_or(0, |m| m.len()),
             product: found.product.clone(),
             title: found.title.text.clone(),
-            launch_options: shortcut.launch_options.clone(),
+            launch_options: choice.launch.clone().unwrap_or_else(|| shortcut.launch_options.clone()),
             // What the user set up by hand counts as their choice. A Proton version they picked is kept
             // too, because it was not written by MachineCove.
             title_edit: choice.title.clone().or((!has_default_name).then(|| shortcut.name.clone())),
