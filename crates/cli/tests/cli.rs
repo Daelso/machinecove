@@ -239,3 +239,34 @@ fn file_names_cannot_send_codes_to_the_terminal() {
     out += &demo.fails(&["scan", "No\u{1b}[2Jwhere"]);
     assert!(!out.chars().any(|c| (c.is_control() && c != '\n') || c == '\u{202e}'), "{out:?}");
 }
+
+#[test]
+fn the_launcher_starts_this_very_program() {
+    let demo = Demo::new();
+    let file = demo.dir.path().join("home/.local/share/applications/io.github.daelso.machinecove.desktop");
+    demo.ok(&["launcher"]);
+    let line = format!("Exec=\"{}\"", env!("CARGO_BIN_EXE_machinecove"));
+    assert!(fs::read_to_string(&file).unwrap().lines().any(|l| l == line));
+    demo.ok(&["launcher", "--remove"]);
+    assert!(!file.exists());
+}
+
+#[test]
+fn an_appimage_asks_for_its_own_kind_of_update() {
+    let demo = Demo::new();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let asked = std::thread::spawn(move || {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(server.accept().unwrap().0), &mut line).unwrap();
+        line
+    });
+    let program = Path::new(env!("CARGO_BIN_EXE_machinecove"));
+    let mut update = demo.command(&["update", "--check"]);
+    update.env("MACHINECOVE_UPDATE_URL", url);
+    update.env("APPIMAGE", demo.dir.path().join("M.AppImage")).env("APPDIR", program.parent().unwrap());
+    let mut update = update.stderr(std::process::Stdio::null()).spawn().unwrap();
+    assert!(asked.join().unwrap().starts_with("GET /latest-appimage.json "));
+    let _ = update.kill();
+    let _ = update.wait();
+}

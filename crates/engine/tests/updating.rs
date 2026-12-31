@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use machinecove_engine::Result;
-use machinecove_engine::update::{Updater, manifest_for};
+use machinecove_engine::update::{APPIMAGE_MANIFEST, MANIFEST, Updater, manifest_for};
 use machinecove_engine::web::{Download, Web};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -58,7 +58,7 @@ impl World {
     }
 
     fn updater<'a>(&'a self, key: &'a str) -> Updater<'a> {
-        Updater { base: "https://x", key, current: "0.1.0", exe: &self.exe, download: &self.site }
+        Updater { base: "https://x", key, current: "0.1.0", exe: &self.exe, manifest: MANIFEST, download: &self.site }
     }
 
     fn key(&self) -> String {
@@ -100,6 +100,22 @@ fn the_same_or_an_older_version_is_not_an_update() {
     }
     w.publish("0.10.0", &program("0.10.0"));
     assert!(w.updater(&key).check().unwrap().is_some());
+}
+
+#[test]
+fn an_appimage_is_only_offered_an_appimage() {
+    let w = World::new();
+    w.publish("0.2.0", &program("0.2.0"));
+    let key = w.key();
+    let u = Updater { manifest: APPIMAGE_MANIFEST, ..w.updater(&key) };
+    assert!(u.check().unwrap_err().0.contains("no published version"));
+    let mut site = w.site.0.borrow_mut();
+    for end in ["", ".minisig"] {
+        let same = site[&format!("https://x/{MANIFEST}{end}")].clone();
+        site.insert(format!("https://x/{APPIMAGE_MANIFEST}{end}"), same);
+    }
+    drop(site);
+    assert_eq!(u.check().unwrap().unwrap().version, "0.2.0");
 }
 
 #[test]

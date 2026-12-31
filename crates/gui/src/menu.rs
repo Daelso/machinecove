@@ -1,5 +1,6 @@
 //! The pages of the side panel: what each one lists, and what choosing a row does. No drawing here.
 
+use crate::intro::{self, Stop};
 use crate::session::{Entry, State, View, name, tool_name};
 use machinecove_engine::art::{Look, Match, Pick};
 use machinecove_engine::errand::Errand;
@@ -10,6 +11,10 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Main,
+    /// One page of the introduction.
+    Intro(Stop),
+    /// Steam is missing, so there is nothing to show.
+    NoSteam,
     /// One game, by its key.
     Game(String),
     Rename(String),
@@ -57,6 +62,8 @@ pub enum Act {
     Search(String),
     TakeKey,
     ForgetKey,
+    /// Close the introduction, and do not open it by itself again.
+    EndIntro,
     Quit,
     /// Only there to be read.
     Nothing,
@@ -72,7 +79,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn new(label: impl Into<String>, detail: impl Into<String>, act: Act) -> Self {
+    pub fn new(label: impl Into<String>, detail: impl Into<String>, act: Act) -> Self {
         Self { label: label.into(), detail: detail.into(), chosen: None, act }
     }
 
@@ -94,6 +101,12 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
     let find = |key: &str| view.entries.iter().find(|e| e.key == key);
     Some(match page {
         Page::Main => main_menu(view),
+        Page::Intro(stop) => intro::sheet(*stop, view),
+        Page::NoSteam => Sheet {
+            title: "Steam is not ready".into(),
+            text: view.trouble.clone()?,
+            rows: vec![Row::new("Look again", "", Act::Scan), Row::new("Close MachineCove", "", Act::Quit)],
+        },
         Page::Game(key) => game(find(key)?, view),
         Page::Rename(key) => rename(find(key)?, settings),
         Page::Program(key) => program(find(key)?, settings),
@@ -218,6 +231,7 @@ fn main_menu(view: &View) -> Sheet {
     if !view.own_entry {
         rows.push(Row::new("Put MachineCove in Steam", "Opens it from Gaming Mode", Act::Open(Page::AddSelf)));
     }
+    rows.push(Row::new("How MachineCove works", "", Act::Open(Page::Intro(Stop::Welcome))));
     rows.push(Row::new(
         "Update MachineCove",
         format!("This is version {}", machinecove_engine::here::VERSION),
@@ -431,7 +445,7 @@ fn confirm(view: &View) -> Sheet {
     }
 }
 
-fn what_happens(view: &View) -> &'static str {
+pub fn what_happens(view: &View) -> &'static str {
     if view.gaming {
         "The screen goes to Desktop Mode for about a minute and comes back by itself. A backup is made first."
     } else {
@@ -501,6 +515,7 @@ mod tests {
                 let v = view(entry(state, ticked));
                 for page in [
                     Page::Main,
+                    Page::Intro(Stop::Folder),
                     Page::Game(key.clone()),
                     Page::Rename(key.clone()),
                     Page::Program(key.clone()),

@@ -16,7 +16,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const MANIFEST: &str = "latest.json";
-pub const SIGNATURE: &str = "latest.json.minisig";
+/// The same for the AppImage. Copies from before there was one read [`MANIFEST`], so that has to stay as it is.
+pub const APPIMAGE_MANIFEST: &str = "latest-appimage.json";
 
 const SMALL: u64 = 64 * 1024;
 const LARGEST_PROGRAM: u64 = 512 * 1024 * 1024;
@@ -43,7 +44,14 @@ pub struct Updater<'a> {
     pub key: &'a str,
     pub current: &'a str,
     pub exe: &'a Path,
+    /// Which of the published descriptions is about this kind of program.
+    pub manifest: &'a str,
     pub download: &'a dyn Download,
+}
+
+/// The name of the signature that belongs to a manifest.
+pub fn signature_of(manifest: &str) -> String {
+    format!("{manifest}.minisig")
 }
 
 /// The file that describes a release, ready to be signed.
@@ -56,8 +64,8 @@ pub fn manifest_for(version: &str, file: &str, program: &[u8]) -> String {
 impl Updater<'_> {
     /// The newest release, if it is newer than this one.
     pub fn check(&self) -> Result<Option<Release>> {
-        let manifest = self.fetch(MANIFEST, SMALL)?;
-        let signature = self.fetch(SIGNATURE, SMALL)?;
+        let manifest = self.fetch(self.manifest, SMALL)?;
+        let signature = self.fetch(&signature_of(self.manifest), SMALL)?;
         verify(self.key, &manifest, &signature)?;
         let m: Manifest = serde_json::from_slice(&manifest)
             .map_err(|e| Error::new(format!("the update information is damaged: {e}")))?;

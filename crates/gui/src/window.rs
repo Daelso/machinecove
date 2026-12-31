@@ -3,6 +3,7 @@
 use crate::covers::{Loader, Picture, Request, Source, Target};
 use crate::finder::{Find, Finder, Found};
 use crate::grid::{Grid, Step};
+use crate::intro::{self, Stop};
 use crate::menu::{self, Act, Page, Sheet};
 use crate::pad::Action;
 use crate::picker::{About, Does, Picker};
@@ -55,6 +56,8 @@ pub struct Window {
     sheet: Sheet,
     typing: Option<Typing>,
     looking: bool,
+    /// The view does not yet show what is in the folders.
+    behind: bool,
     busy: Option<String>,
     /// The open picture pages.
     pickers: Vec<Picker>,
@@ -93,6 +96,7 @@ impl Window {
             sheet: Sheet { title: String::new(), text: String::new(), rows: Vec::new() },
             typing: None,
             looking: false,
+            behind: false,
             busy: None,
             pickers: Vec::new(),
             tickets: 0,
@@ -195,6 +199,7 @@ impl Window {
     }
 
     fn save(&mut self, settings: Settings) {
+        self.behind |= settings.folders != self.view.settings.folders;
         self.view.settings = settings.clone();
         self.session.ask(Ask::Choose(settings));
     }
@@ -202,14 +207,32 @@ impl Window {
     // ---- the panel
 
     pub fn open(&mut self, page: Page) {
+        if page == Page::Intro(Stop::Ready) {
+            self.save_introduced();
+        }
         self.pages.push((page, 0));
         self.show_sheet();
     }
 
+    /// Goes back this many pages, but not out of the introduction from a page it opened.
     pub fn back(&mut self, pages: usize) {
         self.stop_typing();
-        self.pages.truncate(self.pages.len().saturating_sub(pages));
+        let left = if pages == usize::MAX { self.base() } else { self.pages.len().saturating_sub(pages) };
+        self.pages.truncate(left);
         self.show_sheet();
+    }
+
+    /// How many pages to keep when everything else closes: those of the introduction.
+    fn base(&self) -> usize {
+        self.pages.iter().rposition(|(p, _)| matches!(p, Page::Intro(_))).map_or(0, |at| at + 1)
+    }
+
+    fn save_introduced(&mut self) {
+        if !self.view.settings.introduced {
+            let mut settings = self.view.settings.clone();
+            settings.introduced = true;
+            self.save(settings);
+        }
     }
 
     pub fn point(&mut self, row: usize) {
@@ -262,6 +285,11 @@ impl Window {
             }
             Act::TakeKey => self.session.ask(Ask::TakeKey),
             Act::ForgetKey => self.session.ask(Ask::ForgetKey),
+            Act::EndIntro => {
+                self.save_introduced();
+                self.pages.clear();
+                self.show_sheet();
+            }
             Act::Quit => {
                 let _ = slint::quit_event_loop();
             }
@@ -577,6 +605,7 @@ impl Window {
 
     fn show_sheet(&mut self) {
         let Some(app) = self.app.upgrade() else { return };
+        (self.view.looking, self.view.keyboard) = (self.behind, app.get_keyboard());
         if let Some(text) = &self.busy {
             self.sheet = Sheet { title: text.clone(), text: String::new(), rows: Vec::new() };
         } else {
@@ -606,6 +635,11 @@ impl Window {
         if open {
             app.set_sheet_title(self.sheet.title.as_str().into());
             app.set_sheet_text(self.sheet.text.as_str().into());
+            let step = match self.pages.last() {
+                Some((Page::Intro(stop), _)) if self.busy.is_none() => intro::progress(*stop),
+                _ => String::new(),
+            };
+            app.set_sheet_step(step.into());
             let rows = self.sheet.rows.iter().map(|r| Row {
                 label: r.label.as_str().into(),
                 detail: r.detail.as_str().into(),
@@ -624,15 +658,19 @@ impl Window {
             News::View(view) => self.take(*view),
             News::Looking(on) => {
                 self.looking = on;
+                self.behind |= on;
                 self.refresh();
+                if matches!(self.pages.last(), Some((Page::Intro(_), _))) {
+                    self.show_sheet();
+                }
             }
             News::Busy(text) => {
                 self.busy = text;
                 self.show_sheet();
             }
             News::Note { title, text } => {
-                self.busy = None;
-                self.pages.clear();
+                (self.busy, self.behind) = (None, false);
+                self.pages.truncate(self.base());
                 self.open(Page::Note { title, text });
             }
             News::Dressed { chosen, text } => {
@@ -668,6 +706,7 @@ impl Window {
             view.settings = self.view.settings.clone();
         }
         let first = !std::mem::replace(&mut self.ready, true);
+        self.behind = false;
         let lit = self.lit().map(|e| e.key.clone());
         let new = std::mem::take(&mut view.entries);
         for i in (0..self.entries.len()).rev() {
@@ -703,7 +742,11 @@ impl Window {
         let place = |key: &String| self.order.iter().position(|i| self.entries.get(*i).is_some_and(|e| e.key == *key));
         self.at = lit.as_ref().and_then(place).unwrap_or(self.at.min(self.order.len().saturating_sub(1)));
         if first && self.view.settings.folders.is_empty() && self.pages.is_empty() {
-            self.pages.push((Page::Browse(None), 0));
+            let known = self.view.settings.introduced;
+            self.pages.push((if known { Page::Browse(None) } else { Page::Intro(Stop::Welcome) }, 0));
+        }
+        if self.view.trouble.is_some() && self.pages.is_empty() {
+            self.pages.push((Page::NoSteam, 0));
         }
         self.show_sheet();
         self.layout();

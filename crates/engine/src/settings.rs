@@ -26,6 +26,9 @@ pub struct Settings {
     /// Where the user last picked a picture from.
     #[serde(default)]
     pub picture_folder: Option<PathBuf>,
+    /// The introduction was finished or skipped.
+    #[serde(default)]
+    pub introduced: bool,
     #[serde(default)]
     pub choices: BTreeMap<PathBuf, Choice>,
 }
@@ -39,6 +42,7 @@ impl Default for Settings {
             tool: None,
             remove_missing: false,
             picture_folder: None,
+            introduced: false,
             choices: BTreeMap::new(),
         }
     }

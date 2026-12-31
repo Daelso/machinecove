@@ -3,6 +3,7 @@
 mod covers;
 mod finder;
 mod grid;
+mod intro;
 mod menu;
 mod pad;
 mod picker;
@@ -106,7 +107,7 @@ fn action(key: &str) -> Option<Action> {
 
 pub fn run(pose: Pose) -> Result<()> {
     let started = Instant::now();
-    here::program()?;
+    here::installed()?;
     open(pose, started).map_err(|e| Error::new(format!("the window could not be opened: {e}")))
 }
 

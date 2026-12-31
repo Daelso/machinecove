@@ -1,5 +1,5 @@
 use clap::Parser;
-use machinecove_engine::update::{MANIFEST, SIGNATURE, manifest_for};
+use machinecove_engine::update::{APPIMAGE_MANIFEST, MANIFEST, manifest_for, signature_of};
 use minisign::{KeyAlgorithm, KeyPair, SecretKeyBox};
 use std::error::Error;
 use std::fs::{self, OpenOptions};
@@ -18,12 +18,12 @@ enum Cli {
         #[arg(default_value = "release.pub")]
         public: PathBuf,
     },
-    /// Sign a program built from this version
+    /// Sign a program built from this version, and the AppImage made of it
     Pack {
         #[arg(long)]
         secret: PathBuf,
-        #[arg(default_value = "target/release/machinecove")]
         program: PathBuf,
+        appimage: PathBuf,
         #[arg(default_value = "target/dist")]
         out: PathBuf,
     },
@@ -43,23 +43,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("Secret key: {}  (keep a copy somewhere safe)", secret.display());
             println!("Public key: {}", public.display());
         }
-        Cli::Pack { secret, program, out } => {
+        Cli::Pack { secret, program, appimage, out } => {
             let version = env!("CARGO_PKG_VERSION");
-            let program = fs::read(program)?;
-            // Compilers put file paths into programs, and those would publish the maintainer's user name.
+            let key = SecretKeyBox::from_string(&fs::read_to_string(secret)?)?.into_unencrypted_secret_key()?;
+            // Compilers put file paths into programs, and those would publish the maintainer's user name. The
+            // AppImage is packed, so only the program itself can be searched.
             let home = std::env::var("HOME").unwrap_or_default();
-            if home.len() > 1 && program.windows(home.len()).any(|w| w == home.as_bytes()) {
+            let bytes = fs::read(&program)?;
+            if home.len() > 1 && bytes.windows(home.len()).any(|w| w == home.as_bytes()) {
                 return Err(format!("the program contains {home}; build it with ./release.sh").into());
             }
-            let key = SecretKeyBox::from_string(&fs::read_to_string(secret)?)?.into_unencrypted_secret_key()?;
-            let file = format!("machinecove-{version}-x86_64");
-            let manifest = manifest_for(version, &file, &program);
-            let signature = minisign::sign(None, &key, Cursor::new(&manifest), None, None)?;
             fs::create_dir_all(&out)?;
-            fs::write(out.join(&file), &program)?;
-            fs::write(out.join(MANIFEST), &manifest)?;
-            fs::write(out.join(SIGNATURE), signature.to_string())?;
-            println!("{} is ready in {}", file, out.display());
+            for (manifest, file, bytes) in [
+                (MANIFEST, format!("machinecove-{version}-x86_64"), bytes),
+                (APPIMAGE_MANIFEST, format!("MachineCove-{version}-x86_64.AppImage"), fs::read(appimage)?),
+            ] {
+                let text = manifest_for(version, &file, &bytes);
+                let signature = minisign::sign(None, &key, Cursor::new(&text), None, None)?;
+                fs::write(out.join(&file), &bytes)?;
+                fs::write(out.join(manifest), &text)?;
+                fs::write(out.join(signature_of(manifest)), signature.to_string())?;
+                println!("{} is ready in {}", file, out.display());
+            }
         }
     }
     Ok(())

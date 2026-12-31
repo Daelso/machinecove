@@ -30,6 +30,8 @@ export component Sheet inherits Rectangle {
     in property <length> u;
     in property <string> heading;
     in property <string> message;
+    // How far along, for pages that follow each other.
+    in property <string> step;
     in property <[Row]> rows;
     in property <int> at;
     in property <bool> still;
@@ -67,6 +69,12 @@ export component Sheet inherits Rectangle {
         padding-right: 32 * u;
         padding-top: 34 * u;
         spacing: 12 * u;
+        if root.step != "": Text {
+            text: root.step;
+            color: Cove.lamp;
+            font-weight: 600;
+            font-size: 21 * u;
+        }
         Text {
             text: root.heading;
             color: Cove.text;

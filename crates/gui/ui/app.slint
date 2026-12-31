@@ -84,6 +84,7 @@ export component App inherits Window {
     in property <bool> busy;
     in property <string> sheet-title;
     in property <string> sheet-text;
+    in property <string> sheet-step;
     in property <[Row]> rows;
     in property <int> row-at;
     in property <bool> typing;
@@ -367,6 +368,7 @@ export component App inherits Window {
         u: root.u;
         heading: root.sheet-title;
         message: root.sheet-text;
+        step: root.sheet-step;
         rows: root.rows;
         at: root.row-at;
         still: root.still;

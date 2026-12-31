@@ -8,7 +8,8 @@ use machinecove_engine::backup;
 use machinecove_engine::control::{LinuxSteam, SteamControl};
 use machinecove_engine::cove::{self, Cove};
 use machinecove_engine::errand::{self, Errand};
-use machinecove_engine::here::{self, usual_user};
+use machinecove_engine::here::{self, Kind, usual_user};
+use machinecove_engine::launcher;
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, FileChange, Options, Plan, TakeOver};
 use machinecove_engine::scan::{Found, ScanOptions, ScanResult, scan};
@@ -89,6 +90,13 @@ enum Command {
         on_desktop: bool,
         words: Vec<String>,
     },
+    /// List this program among the desktop's programs. The installer uses it
+    #[command(hide = true)]
+    Launcher {
+        /// Take it off the list
+        #[arg(long)]
+        remove: bool,
+    },
     /// Update MachineCove itself
     Update {
         /// Only say whether there is a new version
@@ -145,6 +153,8 @@ struct Choices {
 }
 
 fn main() -> ExitCode {
+    // Before anything else, while Linux still knows which file is running.
+    let _ = here::installed();
     let result = match Cli::parse().command {
         None => machinecove_gui::run(Default::default()),
         Some(Command::Window(pose)) => machinecove_gui::run(pose),
@@ -153,6 +163,7 @@ fn main() -> ExitCode {
         Some(Command::Apply { folders, choices, dry_run, yes }) => run_apply(&folders, &choices, dry_run, yes),
         Some(Command::Undo { place, yes }) => run_undo(&place, yes),
         Some(Command::Restore { backup, place, yes }) => run_restore(backup.as_deref(), &place, yes),
+        Some(Command::Launcher { remove }) => run_launcher(remove),
         Some(Command::Update { check, go_back }) => run_update(check, go_back),
     };
     match result {
@@ -340,7 +351,17 @@ fn run_restore(asked: Option<&str>, place: &Place, yes: bool) -> Result<()> {
     Ok(())
 }
 
+fn run_launcher(remove: bool) -> Result<()> {
+    let desktop = here::desktop_folder()?;
+    if remove { launcher::remove(&desktop) } else { launcher::add(&desktop, &here::program()?) }
+}
+
 fn run_update(check: bool, go_back: bool) -> Result<()> {
+    if here::installed()?.kind == Kind::Flatpak && !check && !go_back {
+        let updated = here::update_flatpak()?;
+        say!("{}", if updated { "Updated." } else { "This is the newest version." });
+        return Ok(());
+    }
     here::with_updater(&Web::patient(), |updater| {
         if go_back {
             updater.go_back()?;

@@ -154,6 +154,11 @@ pub struct View {
     pub gaming: bool,
     pub own_entry: bool,
     pub has_key: bool,
+    /// Why Steam cannot be used. Then only the settings are known.
+    pub trouble: Option<String>,
+    /// The window knows these two: whether folders are being looked through, and whether a keyboard is in use.
+    pub looking: bool,
+    pub keyboard: bool,
 }
 
 pub struct Session {
@@ -271,7 +276,22 @@ impl Core {
         f(self, &Cove { steam: &steam, user, data: &self.data, album: &album, web: &web, control: &control })
     }
 
+    /// Whether there is a Steam that somebody has signed in to.
+    fn check_steam(&mut self) -> Result<()> {
+        let users = self.steam()?.users()?;
+        here::usual_user(&users, None).map(drop)
+    }
+
     fn view(&mut self) -> Result<View> {
+        if let Err(e) = self.check_steam() {
+            let has_key = self.ring.key().is_some();
+            return Ok(View {
+                settings: self.settings.clone(),
+                trouble: Some(e.to_string()),
+                has_key,
+                ..View::default()
+            });
+        }
         self.with_cove(|core, cove| {
             let plan = cove.preview(&core.scans, &core.settings.options())?;
             let tools = cove.steam.tools().0;
@@ -308,6 +328,7 @@ impl Core {
                 gaming: cove.control.state()?.mode == Mode::Gaming,
                 has_key: core.ring.key().is_some(),
                 own_entry: shortcuts.iter().any(|s| s.exe == program),
+                ..View::default()
             })
         })
     }
@@ -436,6 +457,17 @@ impl Core {
 
 fn update(news: &dyn Fn(News)) -> Result<()> {
     news(News::Busy(Some("Looking for a new version".into())));
+    if here::installed()?.kind == here::Kind::Flatpak {
+        let updated = here::update_flatpak()?;
+        news(News::Busy(None));
+        let (title, text) = if updated {
+            ("Updated", "Close MachineCove and open it again to use the new version.".to_string())
+        } else {
+            ("Up to date", format!("MachineCove {} is the newest version.", here::VERSION))
+        };
+        news(News::Note { title: title.into(), text });
+        return Ok(());
+    }
     let (title, text) = here::with_updater(&Web::patient(), |updater| {
         let Some(release) = updater.check()? else {
             return Ok(("Up to date".into(), format!("MachineCove {} is the newest version.", here::VERSION)));
