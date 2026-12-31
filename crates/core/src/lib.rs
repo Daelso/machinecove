@@ -6,6 +6,7 @@ pub mod bvdf;
 pub mod compat;
 pub mod detect;
 pub mod error;
+pub mod gog;
 pub mod launch;
 pub mod names;
 pub mod pe;
