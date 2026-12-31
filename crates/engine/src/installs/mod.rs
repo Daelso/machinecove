@@ -1,7 +1,9 @@
 //! Installing GOG games from their offline installers. An installer is only ever read, never run.
 
 pub mod read;
+pub mod unpack;
 
+use crate::Result;
 use std::sync::Once;
 use std::thread;
 
@@ -10,14 +12,48 @@ const READER: &str = "installer reader";
 /// As much as a program's first thread has.
 const STACK: usize = 8 * 1024 * 1024;
 
+/// What is about to happen. Sizes are in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Checking,
+    Unpacking {
+        done: u64,
+        all: u64,
+    },
+    /// Waiting until all is on the drive.
+    Writing,
+    /// Reading the game back from the drive.
+    Reading {
+        done: u64,
+        all: u64,
+    },
+    Placing,
+    CleaningUp,
+}
+
+/// Hears of every step before it is taken, for the user and for Cancel. An error stops the work right there.
+///
+/// It is always called in the thread that asked for the work, and a panic in it is never caught.
+pub trait Watch {
+    fn step(&self, step: Step) -> Result<()>;
+}
+
 /// Does work with the library that reads installers, in a thread of its own. `None` if it panics.
 ///
 /// Nothing of ours that has to be seen when it fails belongs in here.
 pub(crate) fn guarded<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
+    guarded_beside(work, || ()).0
+}
+
+/// The same, with something of ours that goes on in this thread meanwhile. If that panics, the panic goes on here.
+///
+/// Either way this waits for the work to end. So `here` has to make it end before it leaves, also when it panics.
+fn guarded_beside<T: Send, U>(work: impl FnOnce() -> T + Send, here: impl FnOnce() -> U) -> (Option<T>, U) {
     hush();
     thread::scope(|scope| {
-        let reader = thread::Builder::new().name(READER.into()).stack_size(STACK);
-        reader.spawn_scoped(scope, work).ok()?.join().ok()
+        let reader = thread::Builder::new().name(READER.into()).stack_size(STACK).spawn_scoped(scope, work);
+        let result = here();
+        (reader.ok().and_then(|reader| reader.join().ok()), result)
     })
 }
 

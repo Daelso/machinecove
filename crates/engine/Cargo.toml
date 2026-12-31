@@ -14,6 +14,7 @@ flate2.workspace = true
 image.workspace = true
 inno.workspace = true
 jiff.workspace = true
+md-5.workspace = true
 saphyr-parser.workspace = true
 machinecove-core.workspace = true
 serde.workspace = true
@@ -28,7 +29,6 @@ ureq.workspace = true
 [dev-dependencies]
 crc32fast.workspace = true
 machinecove-testkit.workspace = true
-md-5.workspace = true
 minisign.workspace = true
 proptest.workspace = true
 tempfile.workspace = true

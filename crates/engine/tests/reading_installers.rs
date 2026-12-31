@@ -10,6 +10,7 @@ use machinecove_testkit::setup::{FakeEntry, FakeSetup, LOCAL_MACHINE, When};
 use md5::{Digest, Md5};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const GIB: u32 = 1 << 30;
 /// How much each of the two header streams may unpack to.
@@ -442,4 +443,26 @@ fn one_text_may_not_be_very_long() {
     assert!(read(&folder(2 << 20)).is_ok());
     let refused = read(&folder((2 << 20) + 1)).err().expect("a refusal");
     assert!(refused.contains("4 MB"), "{refused}");
+}
+
+/// A file can lie behind gigabytes of others in its chunk. Cancel must not wait for those.
+#[test]
+fn passing_over_much_data_can_be_stopped() {
+    let files = [("a", vec![1; 3_000_000]), ("b", vec![2; 1000])];
+    let setup = files.iter().fold(game().in_one_chunk().info(""), |setup, (name, contents)| {
+        setup.entry(FakeEntry::new(&format!("{{app}}/{name}"), contents))
+    });
+    let mut inno = opened(&setup);
+    let stop = AtomicBool::new(true);
+    let mut files = inno.streaming_files(|entry| entry.index() == 2);
+    files.stop_on(&stop);
+    assert_eq!(files.next().unwrap().unwrap_err().to_string(), "stopped");
+
+    stop.store(false, Ordering::Relaxed);
+    let mut files = inno.streaming_files(|entry| entry.index() == 2);
+    files.stop_on(&stop);
+    let (_, mut reader) = files.next().unwrap().unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, [2; 1000]);
 }

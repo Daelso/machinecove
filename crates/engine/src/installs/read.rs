@@ -123,7 +123,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn new(path: &Path, file: &Metadata) -> Self {
+    pub(super) fn new(path: &Path, file: &Metadata) -> Self {
         Self { path: path.into(), size: file.len(), time: file.modified().unwrap_or(SystemTime::UNIX_EPOCH) }
     }
 }

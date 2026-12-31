@@ -2,6 +2,7 @@ use std::{
     collections::VecDeque,
     fmt, io,
     io::{Read, Seek},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use flate2::{Decompress, FlushDecompress, Status};
@@ -70,6 +71,8 @@ pub struct StreamingFiles<'reader, R: Read + Seek> {
     /// to the caller.
     block_start: usize,
     block_end: usize,
+    /// MachineCove: once this is set, passing over data ends with an error.
+    stop: Option<&'reader AtomicBool>,
 }
 
 /// Where skipping through or reading a chunk last failed, and why.
@@ -185,6 +188,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
             block: new_block(),
             block_start: 0,
             block_end: 0,
+            stop: None,
         }
     }
 
@@ -219,6 +223,7 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
             block: new_block(),
             block_start: 0,
             block_end: 0,
+            stop: None,
         }
     }
 
@@ -226,6 +231,13 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
     #[cfg(test)]
     pub(super) fn push(&mut self, entry: ExtractEntry) {
         self.entries.push_back(entry);
+    }
+
+    /// MachineCove: ends [`next`](Self::next) with an error soon after this is
+    /// set. Before it reaches a file it may have to unpack all that comes
+    /// before it in the chunk, which can be any amount of data.
+    pub const fn stop_on(&mut self, stop: &'reader AtomicBool) {
+        self.stop = Some(stop);
     }
 
     /// Returns the number of entries still to be yielded.
@@ -335,6 +347,10 @@ impl<'reader, R: Read + Seek> StreamingFiles<'reader, R> {
     /// happen even if the skip then fails in the source.
     fn skip_to(&mut self, target: u64) -> io::Result<()> {
         while self.current_position < target {
+            // MachineCove: a way to stop.
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(io::Error::other("stopped"));
+            }
             let step = (target - self.current_position).min(self.skip_step());
             let count = usize::try_from(step).unwrap_or(BLOCK);
             let error = match self.reader.read(&mut self.block[..count]) {
