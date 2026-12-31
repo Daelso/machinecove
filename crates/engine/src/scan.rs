@@ -319,6 +319,9 @@ impl Listing {
                     .filter_map(|exe| Some(Arriving { exe: exe.clone(), title: offer::name_in(exe)? }));
                 found.arriving = arriving.collect();
                 found.programs.retain(|program| !found.arriving.iter().any(|one| one.exe == *program));
+                if let Some(own) = found.arriving.iter().find(|one| one.exe == found.place) {
+                    found.title.text.clone_from(&own.title);
+                }
                 return vec![found];
             }
             _ => return vec![found],

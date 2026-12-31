@@ -227,7 +227,7 @@ fn main_menu(view: &View) -> Sheet {
         many => format!("{} folders", many.len()),
     };
     let mut rows = vec![
-        Row::new("Game folders", folders, Act::Open(Page::Folders)),
+        Row::new("Games folders", folders, Act::Open(Page::Folders)),
         Row::new("Look for new games", "", Act::Scan),
         Row::new("Proton for new games", tool_name(&view.tools, &view.settings.options().tool), {
             Act::Open(Page::Proton(None))
@@ -453,11 +453,11 @@ fn folders(view: &View) -> Sheet {
         .collect();
     rows.push(Row::new("Add a folder", "", Act::Open(Page::Browse(None))));
     let text = if view.unread.is_empty() {
-        "Each folder in here is one game.".into()
+        "Each folder in here is one game. Installers from GOG can lie here too.".into()
     } else {
         format!("Could not be read: {}", view.unread.join("; "))
     };
-    Sheet { title: "Game folders".into(), text, rows }
+    Sheet { title: "Games folders".into(), text, rows }
 }
 
 fn browse(at: Option<&Path>, settings: &Settings) -> Sheet {
@@ -633,6 +633,13 @@ mod tests {
     fn saved(row: &Row) -> (&Settings, usize) {
         let Act::Save(settings, back) = &row.act else { panic!("{row:?}") };
         (settings, *back)
+    }
+
+    #[test]
+    fn the_page_of_the_folders_says_what_can_lie_in_them() {
+        let s = sheet(&Page::Folders, &View::default()).unwrap();
+        assert_eq!(s.title, "Games folders");
+        assert_eq!(s.text, "Each folder in here is one game. Installers from GOG can lie here too.");
     }
 
     #[test]

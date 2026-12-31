@@ -55,7 +55,8 @@ fn folder(view: &View) -> Sheet {
     if folders.is_empty() {
         let text = "Choose the folder that holds your games, with one folder in it for each game:\n\n\
                     Games\n      Moon Quest\n      Tiny Farm\n\n\
-                    It can be on this machine, an SD card or a drive. You can add more folders later.";
+                    Installers from GOG can lie beside them. The folder can be on this machine, an SD card or a drive. \
+                    You can add more folders later.";
         let rows =
             vec![Row::new("Choose a folder", "", Act::Open(Page::Browse(None))), next("Do this later", Stop::Proton)];
         return Sheet { title, text: text.into(), rows };
@@ -203,6 +204,12 @@ mod tests {
     }
 
     /// Follows the first way forward from every page, whatever state the computer is in.
+    #[test]
+    fn whoever_chooses_the_first_folder_hears_of_installers() {
+        let s = sheet(Stop::Folder, &View::default());
+        assert!(s.text.contains("Installers from GOG can lie beside them."), "{}", s.text);
+    }
+
     #[test]
     fn it_always_leads_to_the_end() {
         let trouble = View { trouble: Some("Steam was not found.".into()), ..View::default() };

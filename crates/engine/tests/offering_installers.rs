@@ -389,6 +389,8 @@ fn a_ready_game_names_the_installers_that_are_not() {
     let exe = w.put(&bats().in_slices(200), "Extras", "setup_bats");
     let games = scan(&[w.root()], &settling).remove(0).games;
     assert_eq!(coming(&games), ["Dark Cave: Bats", "Deep Lake"]);
+    // Its tile has the same name, not that of the file.
+    assert_eq!(titles(&games), ["Dark Cave", "Deep Lake", "Extras"]);
     // Folders that overlap show it once.
     let results = scan(&[w.root(), w.root().join("Extras")], &settling);
     assert_eq!(coming(&results[0].games), ["Dark Cave: Bats", "Deep Lake"]);
