@@ -87,8 +87,8 @@ fn is_id(text: &str) -> bool {
     (1..=20).contains(&text.len()) && text.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Without marks such as "®", and with single spaces.
-fn tidy_name(raw: &str) -> String {
+/// A name for a title: without marks such as "®", with single spaces, safe to show and not too long.
+pub fn tidy_name(raw: &str) -> String {
     let kept = raw.chars().filter(|c| !matches!(c, '®' | '™' | '©'));
     let text: String = kept.map(|c| if is_unsafe_to_show(c) { ' ' } else { c }).collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

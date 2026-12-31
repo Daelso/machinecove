@@ -13,6 +13,7 @@ pub mod errand;
 pub mod error;
 mod files;
 pub mod here;
+pub mod installs;
 pub mod key;
 pub mod launcher;
 pub mod library;

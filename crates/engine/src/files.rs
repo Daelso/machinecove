@@ -1,10 +1,11 @@
 //! Writing files so that a crash, a full disk or a power cut leaves either the old file or the new one.
 
 use crate::{Error, Result};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Only the owner may read. For files that hold sign-in details.
 pub const PRIVATE: u32 = 0o600;
@@ -72,6 +73,15 @@ pub fn temporary_for(path: &Path) -> Result<PathBuf> {
 
 pub fn sync_folder(path: &Path) -> io::Result<()> {
     path.parent().map_or(Ok(()), |folder| File::open(folder)?.sync_all())
+}
+
+/// Whether a file changed so recently that it may still be copying. Zero turns this off.
+///
+/// Copying programs keep the time a file had, so this goes by the time it last changed on this computer.
+pub fn is_recent(file: &Metadata, settle: Duration) -> bool {
+    let changed = u64::try_from(file.ctime()).ok().map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+    let age = changed.and_then(|time| SystemTime::now().duration_since(time).ok());
+    !settle.is_zero() && age.is_some_and(|age| age < settle)
 }
 
 /// What went wrong with a file, for the user.

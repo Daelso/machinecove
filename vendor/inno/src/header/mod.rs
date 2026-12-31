@@ -184,7 +184,8 @@ impl Header {
         }
         if ((4, 0, 0)..(5, 2, 5)).contains(&version) || (version.is_isx() && version >= (1, 3, 24))
         {
-            header.compiled_code = reader.read_decoded_pascal_string(WINDOWS_1252)?;
+            // MachineCove: passed over. It can be large, and nobody asks for it.
+            reader.discard_pascal_string()?;
         }
         if version >= (4, 2, 4) {
             header.app_readme_file = reader.read_pascal_string()?;
@@ -234,7 +235,8 @@ impl Header {
             header.uninstaller_signature = reader.read_decoded_pascal_string(WINDOWS_1252)?;
         }
         if version >= (5, 2, 5) {
-            header.compiled_code = reader.read_decoded_pascal_string(WINDOWS_1252)?;
+            // MachineCove: passed over. It can be large, and nobody asks for it.
+            reader.discard_pascal_string()?;
         }
         if version >= (2, 0, 6) && !version.is_unicode() {
             let mut buf = [0; 256 / u8::BITS as usize];

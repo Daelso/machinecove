@@ -5,6 +5,9 @@ use zerocopy::LittleEndian;
 
 use crate::read::ReadBytesExt;
 
+/// MachineCove: the longest text in a header, in bytes. While it is decoded it is in memory twice.
+const MAX_TEXT: u32 = 4 * 1024 * 1024;
+
 /// A UCSD Pascal-style string.
 #[derive(Clone, Eq, PartialEq)]
 pub enum PascalString {
@@ -39,6 +42,14 @@ impl PascalString {
             return Ok(None);
         }
 
+        // MachineCove: a limit.
+        if size > MAX_TEXT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a text is longer than 4 MB",
+            ));
+        }
+
         Ok(Some(Self::Bytes(reader.read_exact_vec(size as usize)?)))
     }
 
@@ -65,12 +76,13 @@ impl PascalString {
         match self {
             Self::Utf8(_) => {}
             Self::Bytes(bytes) => {
-                *self = Self::Utf8(
-                    codepage
-                        .decode_without_bom_handling_and_without_replacement(bytes)
-                        .unwrap_or_default()
-                        .into_owned(),
-                );
+                let mut text = codepage
+                    .decode_without_bom_handling_and_without_replacement(bytes)
+                    .unwrap_or_default()
+                    .into_owned();
+                // MachineCove: the decoder reserves up to six times as much.
+                text.shrink_to_fit();
+                *self = Self::Utf8(text);
             }
         }
     }

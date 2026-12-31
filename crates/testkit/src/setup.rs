@@ -163,8 +163,8 @@ pub struct FakeSetup {
     registry: Vec<(u32, [String; 3])>,
     runs: Vec<(String, String)>,
     types: Vec<(String, bool)>,
-    components: Vec<(String, String)>,
-    tasks: Vec<(String, bool)>,
+    components: Vec<(String, String, String)>,
+    tasks: Vec<(String, bool, String)>,
     slices: Option<usize>,
     one_chunk: bool,
     chunks: Packing,
@@ -304,13 +304,23 @@ impl FakeSetup {
         self
     }
 
-    pub fn component(mut self, name: &str, types: &str) -> Self {
-        self.components.push((name.into(), types.into()));
+    pub fn component(self, name: &str, types: &str) -> Self {
+        self.component_when(name, types, "")
+    }
+
+    /// A component with a check of its own.
+    pub fn component_when(mut self, name: &str, types: &str, check: &str) -> Self {
+        self.components.push((name.into(), types.into(), check.into()));
         self
     }
 
-    pub fn task(mut self, name: &str, ticked: bool) -> Self {
-        self.tasks.push((name.into(), ticked));
+    pub fn task(self, name: &str, ticked: bool) -> Self {
+        self.task_when(name, ticked, "")
+    }
+
+    /// A task with a check of its own.
+    pub fn task_when(mut self, name: &str, ticked: bool, check: &str) -> Self {
+        self.tasks.push((name.into(), ticked, check.into()));
         self
     }
 
@@ -573,8 +583,8 @@ impl FakeSetup {
             out.push(0); // made by the installer's author
             out.extend([0; 8]);
         }
-        for (name, types) in &self.components {
-            put_texts(&mut out, &[name, name, types, "", ""]);
+        for (name, types, check) in &self.components {
+            put_texts(&mut out, &[name, name, types, "", check]);
             out.extend([0; 8]); // more space needed
             put32(&mut out, 0); // level
             out.push(1); // used
@@ -582,8 +592,8 @@ impl FakeSetup {
             out.push(0);
             out.extend([0; 8]);
         }
-        for (name, ticked) in &self.tasks {
-            put_texts(&mut out, &[name, name, "", "", "", ""]);
+        for (name, ticked, check) in &self.tasks {
+            put_texts(&mut out, &[name, name, "", "", "", check]);
             put32(&mut out, 0); // level
             out.push(1); // used
             always.write_windows(&mut out);

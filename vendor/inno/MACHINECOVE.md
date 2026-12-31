@@ -11,5 +11,10 @@ It is a copy because MachineCove needs what no release has yet. Every change in 
 3. `Inno::slice_paths`: which `.bin` files are in use, by the rule the library itself reads them by.
 4. An LZMA dictionary above 1 GiB is an error (`check_dictionary_size`, used for the header streams and for LZMA1 and LZMA2 chunks).
 5. A header stream that unpacks to more than 64 MB is an error (`read/stream.rs`). Each of the two streams has its own count.
+   The window it is unpacked through is no larger than that, whatever the header asks for.
+6. What both streams list may take about 160 MB of memory, that window included (`read/stream.rs`). Every entry takes several
+   times its size once it is read. `Inno::memory` says how much was counted.
+7. A text in a header has at most 4 MB, and keeps no spare room after decoding (`string.rs`).
+8. The compiled code of the installer is passed over instead of kept (`header/mod.rs`).
 
 When a release has all of this, the copy can go.

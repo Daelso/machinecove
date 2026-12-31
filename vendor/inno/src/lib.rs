@@ -229,6 +229,8 @@ pub struct InnoInner {
     file_locations: Vec<FileLocation>,
     /// How the installer encodes text, which is how it encodes a password too.
     codepage: &'static Encoding,
+    /// MachineCove: about how much memory all of this takes, and not less.
+    memory: u64,
 }
 
 impl InnoInner {
@@ -394,6 +396,7 @@ impl InnoInner {
             wizard,
             file_locations,
             codepage,
+            memory: reader.memory(),
         };
 
         Ok((inner, key))
@@ -600,6 +603,7 @@ impl InnoInner {
             } else {
                 WINDOWS_1252
             },
+            memory: 0,
         }
     }
 }
@@ -832,6 +836,11 @@ impl<R: Read + Seek> Inno<R> {
         // Numbers come from the installer, so the gaps are filled only as far as a real one could go.
         let last = used.last().copied().unwrap_or(0).min(9_999);
         (0..=last).map(|slice| slices.path(slice)).collect()
+    }
+
+    /// MachineCove: about how much memory the header and all lists take, and not less.
+    pub const fn memory(&self) -> u64 {
+        self.inner.memory
     }
 
     #[inline]

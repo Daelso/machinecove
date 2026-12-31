@@ -418,7 +418,28 @@ fn a_first_header_stream_above_its_limit_is_refused() {
     refused_as_too_large(&small_headers().first_header_of(HEADER_LIMIT + 1));
 }
 
+/// Every entry takes several times its size once it is read, so long lists are refused before that limit.
 #[test]
-fn a_second_header_stream_above_its_limit_is_refused() {
-    refused_as_too_large(&small_headers().second_header_of(HEADER_LIMIT + 1));
+fn lists_that_would_take_too_much_memory_are_refused() {
+    let entries = |count, text: &str| {
+        let when = When { before: text.into(), after: text.into(), ..When::default() };
+        let entry = FakeEntry::new("{app}/a", b"").when(when);
+        (0..count).fold(small_headers(), |setup, _| setup.entry(entry.clone()))
+    };
+    let folders = (0..300_000).fold(small_headers(), |setup, _| setup.folder(""));
+    for setup in [entries(200_000, ""), folders, small_headers().second_header_of(HEADER_LIMIT)] {
+        let refused = read(&setup).err().expect("a refusal");
+        assert!(refused.contains("too much memory"), "{refused}");
+    }
+    // As many as the largest real installers may have, with room to spare.
+    let long = "x".repeat(90);
+    assert_eq!(read(&entries(30_000, &long)).unwrap().file_entries().len(), 30_002);
+}
+
+#[test]
+fn one_text_may_not_be_very_long() {
+    let folder = |letters| small_headers().folder(&"x".repeat(letters));
+    assert!(read(&folder(2 << 20)).is_ok());
+    let refused = read(&folder((2 << 20) + 1)).err().expect("a refusal");
+    assert!(refused.contains("4 MB"), "{refused}");
 }

@@ -21,12 +21,20 @@ use crate::{
 /// kilobytes can unpack to any size.
 const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
 
+/// MachineCove: how much memory both header streams may take once they are read, together with the
+/// window one of them is unpacked through.
+const MAX_MEMORY: u64 = 160 * 1024 * 1024;
+
 pub struct InnoStreamReader<R: Read> {
     inner: Decoder<InnoBlockReader<Take<R>>>,
     compression: Compression,
     inno_version: InnoVersion,
     /// MachineCove: how much was unpacked so far.
     unpacked: u64,
+    /// MachineCove: about how much memory everything read so far takes, and not less.
+    memory: u64,
+    /// MachineCove: how large the window can become.
+    window: u64,
 }
 
 impl<R: Read> InnoStreamReader<R> {
@@ -37,12 +45,15 @@ impl<R: Read> InnoStreamReader<R> {
         let compression = Self::read_header(&mut inner, version)?;
 
         let mut chunk_reader = InnoBlockReader::new(inner.take(compression.size()), cipher);
+        let mut window = 0;
 
         Ok(Self {
             inner: match compression {
                 Compression::LZMA1(_) => {
                     let header = chunk_reader.read_t::<LzmaStreamHeader>()?;
-                    Decoder::new_lzma1(chunk_reader, header)?
+                    // MachineCove: it never has to be larger than what may be unpacked.
+                    window = u64::from(header.dictionary_size()).min(MAX_UNPACKED);
+                    Decoder::new_lzma1(chunk_reader, header, window as u32)?
                 }
                 Compression::Zlib(_) => Decoder::new_zlib(chunk_reader),
                 Compression::Stored(_) => Decoder::Stored(chunk_reader),
@@ -50,6 +61,8 @@ impl<R: Read> InnoStreamReader<R> {
             compression,
             inno_version: version,
             unpacked: 0,
+            memory: 0,
+            window,
         })
     }
 
@@ -109,12 +122,20 @@ impl<R: Read> InnoStreamReader<R> {
     /// decrypted with `cipher` if there is one.
     pub fn reset(self, cipher: Option<Cipher>) -> Result<Self> {
         let version = self.inno_version;
+        let memory = self.memory;
         let reader = self
             .into_inner() // Decoder<InnoBlockReader<Take<R>>>
             .into_inner() // InnoBlockReader<Take<R>>
             .into_inner() // Take<R>
             .into_inner(); // R
-        Self::new(reader, version, cipher)
+        let mut next = Self::new(reader, version, cipher)?;
+        next.memory = memory;
+        Ok(next)
+    }
+
+    /// MachineCove: about how much memory everything read so far takes, and not less.
+    pub const fn memory(&self) -> u64 {
+        self.memory
     }
 
     /// Gets a reference to the underlying reader.
@@ -172,6 +193,17 @@ impl<R: Read> Read for InnoStreamReader<R> {
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "a header stream unpacks to more than 64 MB",
+            ));
+        }
+        // MachineCove: another one. Each field is a read of its own. An empty text takes 24 bytes,
+        // the shortest one two reads and 32 bytes more, and a letter that is not in ASCII can
+        // grow to three bytes.
+        let wide = dest[..read].iter().filter(|byte| !byte.is_ascii()).count();
+        self.memory += 24 + (read + wide) as u64 * 3 / 2;
+        if self.memory + self.window > MAX_MEMORY {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "what the installer lists would take too much memory",
             ));
         }
         Ok(read)

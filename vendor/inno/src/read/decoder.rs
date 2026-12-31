@@ -13,14 +13,20 @@ pub enum Decoder<R: io::Read> {
 
 impl<R: io::Read> Decoder<R> {
     /// Creates a new LZMA1 decoder from a reader and an [`LzmaStreamHeader`].
-    pub fn new_lzma1(reader: R, header: LzmaStreamHeader) -> lzma_rust2::Result<Self> {
+    ///
+    /// MachineCove: `window` is the most it keeps in memory, which may be less than the header asks for.
+    pub fn new_lzma1(
+        reader: R,
+        header: LzmaStreamHeader,
+        window: u32,
+    ) -> lzma_rust2::Result<Self> {
         // MachineCove: a limit.
         check_dictionary_size(header.dictionary_size())?;
         LzmaReader::new_with_props(
             reader,
             u64::MAX,
             header.props(),
-            header.dictionary_size(),
+            window,
             None,
         )
         .map(|reader| Self::Lzma1(Box::new(reader)))

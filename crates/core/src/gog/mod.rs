@@ -22,14 +22,14 @@ pub use conditions::{Bits, Choices, Condition, SetupComponent, SetupTask, SetupT
 pub use kinds::{Entry, Kind, folder, kind};
 pub use languages::Language;
 pub use names::{GameFile, Layout, arrange, folder_name, safe_path};
-pub use notes::{Notes, Task, notes, script_needs_more};
+pub use notes::{Notes, Task, notes, script_needs_more, tidy_name};
 pub use windows::{WindowsPart, program_run, windows_part};
 
 /// Longer texts are cut before they are shown.
 const LONGEST_SHOWN: usize = 120;
 
 /// A text from an installer, safe to show and not too long.
-fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     let start: String = text.chars().take(LONGEST_SHOWN).collect();
     let rest = if start.len() < text.len() { "..." } else { "" };
     crate::names::shown(&start) + rest
