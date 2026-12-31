@@ -309,7 +309,7 @@ fn sizes_and_warnings_follow_the_ticks() {
 
     let s = bench.looked(&mut view);
     assert!(s.text.contains("It takes 9.6 GB"), "{}", s.text);
-    let warning = "This game may not start:\nBats: It comes with PhysX, which is not set up";
+    let warning = "This game may not start:\nBats: It comes with PhysX, which MachineCove does not install";
     assert!(s.text.contains(warning) && s.text.contains("Uses Visual C++, which Proton brings."), "{}", s.text);
     let row = row_of(&s, DELETE);
     let detail = format!("Off: the game may not start. {}", frees(own + sizes[0] + sizes[1]));

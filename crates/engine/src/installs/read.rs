@@ -116,15 +116,19 @@ pub enum Concern {
 
 impl fmt::Display for Concern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The folders of Windows have names in the installer that say nothing to a player.
+        let name = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or(path).to_string();
         match self {
-            Self::WindowsPart(name) => write!(f, "It comes with {name}, which is not set up"),
+            Self::WindowsPart(name) => write!(f, "It comes with {name}, which MachineCove does not install"),
             Self::Program(name) => write!(f, "Its installer would run {name}"),
-            Self::Files { first, count: 1 } => write!(f, "A file belongs in another folder of Windows: {first}"),
-            Self::Files { first, count } => {
-                write!(f, "{count} files belong in other folders of Windows, such as {first}")
+            Self::Files { first, count: 1 } => {
+                write!(f, "A file belongs in another folder of Windows: {}", name(first))
             }
-            Self::Registry => f.write_str("It needs values in Windows' registry"),
-            Self::Script => f.write_str("GOG's script for it would change more in Windows"),
+            Self::Files { first, count } => {
+                write!(f, "{count} files belong in other folders of Windows, such as {}", name(first))
+            }
+            Self::Registry => f.write_str("Its installer would write settings into Windows"),
+            Self::Script => f.write_str("Its installer would do more, which MachineCove cannot do"),
             Self::More => f.write_str("And more like these"),
         }
     }

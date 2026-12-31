@@ -270,7 +270,7 @@ pub(super) fn sheet(choice: &Choice, view: &View) -> Option<Sheet> {
     }
     let mut rows: Vec<Row> = choice.dlc.iter().map(|one| row(choice, one)).collect();
     rows.push(back("Back"));
-    let mut text = format!("What is ticked goes into the folder of {} together with it.", readable(&choice.game.title));
+    let mut text = format!("The ticked ones are installed together with {}.", readable(&choice.game.title));
     if let Some(folder) = folder(choice.game, view)
         && let Room::Enough(outlook) | Room::TooFull(outlook) = room(choice, folder, view)
     {

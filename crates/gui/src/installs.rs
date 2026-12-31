@@ -602,8 +602,8 @@ fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
             size_in_words(outlook.free),
             elsewhere()
         ),
-        Some((_, Room::None(why))) => {
-            format!("It cannot go into this folder. {} {}", sentence(&readable_text(&shown(why))), elsewhere())
+        Some((folder, Room::None(why))) => {
+            format!("It cannot go into {}: {} {}", at(folder), sentence(&reason(folder, why)), elsewhere())
         }
     });
     let concerns = choice.concerns();
@@ -688,7 +688,7 @@ fn folders(choice: &Choice, view: &View) -> Sheet {
                 Room::TooFull(outlook) => {
                     (format!("Too full: {} free, {}", size_in_words(outlook.free), at(folder)), Act::Nothing)
                 }
-                Room::None(why) => (format!("Not possible. {}", readable_text(&shown(why))), Act::Nothing),
+                Room::None(why) => (format!("Cannot be used: {}", reason(folder, why)), Act::Nothing),
             };
             Row { chosen: Some(now == Some(folder)), ..Row::new(readable(&name(folder)), detail, act) }
         })
@@ -706,6 +706,12 @@ fn folders(choice: &Choice, view: &View) -> Sheet {
         needed.unwrap_or_default()
     );
     page("Which games folder?", text, rows)
+}
+
+/// Why this folder cannot be used, without its path, which is said already or would leave no room.
+fn reason(folder: &Path, why: &str) -> String {
+    let start = format!("{}: ", folder.display());
+    readable_text(&shown(why.strip_prefix(&start).unwrap_or(why)))
 }
 
 fn languages(choice: &Choice, view: &View) -> Sheet {
@@ -1123,8 +1129,11 @@ mod tests {
         answer(&mut view, &page, |root| Err(format!("{}: it is read only", root.display())));
         let s = bench.show(&view);
         assert_eq!(labels(&s), [FOLDER, DELETE, "Install"]);
-        assert!(s.text.contains("read only") && !s.text.contains("has room"), "{}", s.text);
+        let words = format!("It cannot go into {}: it is read only. ", bench.dir.path().display());
+        assert!(s.text.contains(&words) && !s.text.contains("has room"), "{}", s.text);
         let folders = show(InstallsPage::Folder(bench.key()), &view);
+        // The reason, because a row has no room for the folder as well.
+        assert_eq!(folders.rows[0].detail, "Cannot be used: it is read only");
         assert!(folders.rows.iter().all(|r| matches!(r.act, Act::Nothing | Act::Back)), "{folders:#?}");
         assert_eq!(folders.rows.last().unwrap().act, Act::Back);
     }
@@ -1213,7 +1222,11 @@ mod tests {
         let physx = cave().dependency("__redist/PhysX/x.exe", b"x").registry(LOCAL_MACHINE, "SOFTWARE\\Ox", "a", "b");
         let no_program = cave().info("");
         for (fake, reason, words) in [
-            (physx, "the game may not start", "This game may not start:\nIt comes with PhysX, which is not set up"),
+            (
+                physx,
+                "the game may not start",
+                "This game may not start:\nIt comes with PhysX, which MachineCove does not install",
+            ),
             (no_program, "its program is not known", "Its program is not known yet"),
         ] {
             let mut view = bench.view(&fake);

@@ -451,6 +451,10 @@ fn what_may_be_missing_is_named() {
         .entry(FakeEntry::new("{userdocs}\\y", b"y"))
         .entry(FakeEntry::new("{code:Where}\\z", b"z"));
     assert_eq!(concerns(files), [Concern::Files { first: "{sys}\\x.dll".into(), count: 3 }]);
+    // Only the name of a file says something to a player.
+    let said = |count| Concern::Files { first: "{userdocs}\\Dark Cave\\cave.ini".into(), count }.to_string();
+    assert_eq!(said(1), "A file belongs in another folder of Windows: cave.ini");
+    assert_eq!(said(3), "3 files belong in other folders of Windows, such as cave.ini");
 }
 
 #[test]
