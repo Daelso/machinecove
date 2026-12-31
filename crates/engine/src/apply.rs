@@ -11,7 +11,7 @@ use crate::plan::{Change, Options, Plan, check_path, plan};
 use crate::scan::ScanResult;
 use crate::steam::Steam;
 use crate::{Error, Result, files};
-use machinecove_core::shortcuts::{NewShortcut, Shortcuts};
+use machinecove_core::shortcuts::{Field, NewShortcut, Shortcuts};
 use machinecove_core::{appid, compat};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -381,7 +381,16 @@ fn reverted(
 fn describe(change: &Change) -> String {
     match change {
         Change::Add { title, .. } => format!("added {title}"),
-        Change::Update { title, field, .. } => format!("changed {title} ({})", field.key()),
+        Change::Update { title, field, .. } => {
+            let what = match field {
+                Field::Name => "title",
+                Field::Exe => "program",
+                Field::StartDir => "start folder",
+                Field::Icon => "icon",
+                Field::LaunchOptions => "launch options",
+            };
+            format!("changed the {what} of {title}")
+        }
         Change::TakeOver { title, .. } => format!("started managing {title}"),
         Change::SetTool { title, to, .. } => format!("set {title} to {to}"),
         Change::Remove { title, .. } => format!("removed {title}"),
