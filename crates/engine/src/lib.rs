@@ -15,6 +15,8 @@ mod files;
 mod gog;
 pub mod here;
 pub mod installs;
+#[cfg(test)]
+mod journal;
 pub mod key;
 pub mod launcher;
 pub mod library;

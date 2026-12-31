@@ -165,6 +165,8 @@ impl Records<'_> {
         let bytes = serde_json::to_vec(record)
             .map_err(|e| Error::new(format!("the notes on this install could not be written: {e}")))?;
         let file = self.file(&record.id);
+        #[cfg(test)]
+        crate::journal::note(format!("record {:?}", record.state).split(' ').take(2).collect::<Vec<_>>().join(" "));
         files::replace(&file, &bytes)?;
         // A record in a folder that is gone after a power cut is no record.
         files::sync_folder(&self.folder()).map_err(|e| Error::at(&file, in_words(&e)))

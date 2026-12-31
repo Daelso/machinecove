@@ -690,6 +690,20 @@ fn placing_with_an_incomplete_game_is_for_the_user() {
     }
 }
 
+/// A failing card after a power cut can look like this. The scan must not take the folder for a game.
+#[test]
+fn placing_with_files_that_cannot_be_looked_at_is_for_the_user() {
+    let w = World::new();
+    w.put_record(ID, 1, json!("placing"));
+    put(&w.place(), &complete());
+    let locked = w.place().join("data");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let case = w.settled();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(case, Case::Interrupted { copy: None });
+    assert_eq!(w.settled(), Case::Complete, "nothing was lost");
+}
+
 /// Where a drive cannot promise to replace nothing, an empty folder takes the name first.
 #[test]
 fn placing_with_both_folders_is_for_the_user() {

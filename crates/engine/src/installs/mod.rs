@@ -2,6 +2,8 @@
 //! unless the user wants it deleted after a checked install.
 
 mod delete;
+#[cfg(test)]
+mod order;
 pub mod read;
 mod record;
 mod settle;

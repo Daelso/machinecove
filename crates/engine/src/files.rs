@@ -72,6 +72,8 @@ pub fn temporary_for(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn sync_folder(path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    crate::journal::note("sync the folder of a record");
     path.parent().map_or(Ok(()), |folder| File::open(folder)?.sync_all())
 }
 

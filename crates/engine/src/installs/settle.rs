@@ -281,7 +281,8 @@ fn case(record: &Record) -> Result<Case> {
         (State::Placing, true, true) => Case::Interrupted { copy: Some(copy()) },
         (State::Decided, true, _) => Case::Leftover(copy()),
         (_, false, false) => Case::Missing,
-        (State::Placing, false, true) if has_all(record, &root)? => Case::Complete,
+        // A game whose files cannot be looked at is no complete game, or the scan would offer it.
+        (State::Placing, false, true) if has_all(record, &root).unwrap_or(false) => Case::Complete,
         (State::Placing, false, true) => Case::Interrupted { copy: None },
         // The folder is not from this install, or the user wants it as it is.
         (State::Working | State::Decided, false, true) => Case::Over,

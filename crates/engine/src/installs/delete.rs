@@ -44,6 +44,8 @@ pub(super) fn read_back(work: &Tree, files: &[Kept], watch: &dyn Watch) -> Resul
         };
         let mut there = work.read(&file.path).map_err(failed)?;
         rustix::fs::fadvise(&there, 0, None, Advice::DontNeed).map_err(|e| failed(e.into()))?;
+        #[cfg(test)]
+        crate::journal::note(format!("read back {}", file.path));
         let mut sha256 = Sha256::new();
         loop {
             watch.step(Step::Reading { done, all })?;

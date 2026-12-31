@@ -161,6 +161,8 @@ impl Tree {
     pub fn remove(&self, path: &str) -> Result<()> {
         self.must_be_file(path)?;
         let (folder, name) = self.parent(path)?;
+        #[cfg(test)]
+        crate::journal::note(format!("delete {name}"));
         Ok(rustix::fs::unlinkat(&folder, name, AtFlags::empty())?)
     }
 
@@ -172,6 +174,8 @@ impl Tree {
 
     /// Moves a folder with all in it, but never over anything, not even an empty folder.
     pub fn move_folder(&self, from: &str, to: &str) -> Result<()> {
+        #[cfg(test)]
+        crate::journal::note("rename");
         match self.stat(from)? {
             Some(entry) if entry.what == What::Folder => {}
             Some(_) => return Err(not_a_folder(from)),
@@ -191,6 +195,8 @@ impl Tree {
     /// nothing on that drive is touched, but other things may be gone by then. The error is a sentence for the user
     /// that names the path.
     pub fn remove_all(&self, path: &str) -> Result<()> {
+        #[cfg(test)]
+        crate::journal::note("remove the work folder");
         // A file's own number can differ from its folder's on some file systems, so only folders are asked.
         self.remove_all_where(path, &|stat| stat.st_dev == self.device)
     }
@@ -237,13 +243,19 @@ impl Tree {
 
     /// Waits until everything on this drive is really on it.
     pub fn sync(&self) -> Result<()> {
+        #[cfg(test)]
+        crate::journal::note("sync");
         rustix::fs::syncfs(&self.root)?;
         // Programs that provide a drive, as some do for NTFS, write to the real one, which `syncfs` does not reach.
         const FUSE: u64 = 0x6573_5546;
         if rustix::fs::fstatfs(&self.root)?.f_type as u64 == FUSE {
             rustix::fs::sync();
         }
-        Ok(())
+        // On FAT, only this tells the drive to empty its own memory too. Not every file system can do it for a folder.
+        match rustix::fs::fsync(&self.root) {
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => Ok(()),
+            other => Ok(other?),
+        }
     }
 
     fn must_be_file(&self, path: &str) -> Result<()> {
