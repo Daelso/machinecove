@@ -68,6 +68,18 @@ impl Steam {
         self.root.join("steamapps/compatdata").join(app_id.to_string())
     }
 
+    /// Steam's name for the language it is used in, such as `english`. `None` if that is not clear.
+    pub fn language(&self) -> Option<String> {
+        // Steam keeps this in `.steam` in the home folder, or in what its Flatpak has instead of one.
+        let homes = [".local/share/Steam", ".steam/steam"];
+        let home = self.root.ancestors().find(|home| homes.iter().any(|steam| home.join(steam) == self.root))?;
+        let registry = tvdf::parse(&read_or_empty(&home.join(".steam/registry.vdf")).ok()?).ok()?;
+        let steam = ["Registry", "HKCU", "Software", "Valve", "Steam"]
+            .iter()
+            .try_fold(registry.as_slice(), |nodes, name| tvdf::block(nodes, name))?;
+        tvdf::text(steam, "language").filter(|language| !language.is_empty())
+    }
+
     /// The accounts that have used this Steam, most recent first.
     pub fn users(&self) -> Result<Vec<User>> {
         let logins = read_or_empty(&self.root.join("config/loginusers.vdf"))?;
