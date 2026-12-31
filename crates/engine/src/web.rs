@@ -97,20 +97,21 @@ impl Web {
     /// For pictures, which can be fetched another time, or never while the user has turned that off or
     /// `MACHINECOVE_OFFLINE` is set.
     pub fn brief(lookups: &Lookups) -> Self {
-        let off = std::env::var_os("MACHINECOVE_OFFLINE").is_some();
-        let stand_in = std::env::var("MACHINECOVE_PRETEND_WEB").ok().filter(|p| p.parse::<u16>().is_ok());
-        Self {
-            off,
-            lookups: Some(lookups.clone()),
-            stand_in: stand_in.map(|port| format!("http://127.0.0.1:{port}/")),
-            ..Self::only(&PICTURES)
-        }
+        Self { lookups: Some(lookups.clone()), ..Self::only(&PICTURES) }
     }
 
-    /// For addresses that start with one of these, each up to the slash after the site's name.
+    /// For addresses that start with one of these, each up to the slash after the site's name. Never while
+    /// `MACHINECOVE_OFFLINE` is set.
     pub fn only(places: &[&str]) -> Self {
-        let only = Some(places.iter().map(|p| (*p).to_string()).collect());
-        Self { tries: 2, connect: Duration::from_secs(8), off: false, lookups: None, only, stand_in: None }
+        let stand_in = std::env::var("MACHINECOVE_PRETEND_WEB").ok().filter(|p| p.parse::<u16>().is_ok());
+        Self {
+            tries: 2,
+            connect: Duration::from_secs(8),
+            off: std::env::var_os("MACHINECOVE_OFFLINE").is_some(),
+            lookups: None,
+            only: Some(places.iter().map(|p| (*p).to_string()).collect()),
+            stand_in: stand_in.map(|port| format!("http://127.0.0.1:{port}/")),
+        }
     }
 
     fn fetch(&self, url: &str, limit: u64, key: Option<&Key>) -> std::result::Result<Reply, Trouble> {
@@ -123,7 +124,7 @@ impl Web {
             return Err(turned_off());
         }
         if self.only.as_ref().is_some_and(|only| !only.iter().any(|place| url.starts_with(place))) {
-            return Err(Trouble::Other("the address is not one that pictures come from".into()));
+            return Err(Trouble::Other("the address is not one of the known ones".into()));
         }
         let other =
             self.stand_in.as_ref().zip(url.strip_prefix("https://")).map(|(here, rest)| format!("{here}{rest}"));

@@ -1,5 +1,6 @@
 //! Backing up and restoring the saves of games. Steam's own files are the business of [`crate::backup`].
 
+pub mod list;
 pub mod look;
 pub mod restore;
 pub mod store;
