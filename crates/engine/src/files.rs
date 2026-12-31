@@ -73,3 +73,15 @@ pub fn temporary_for(path: &Path) -> Result<PathBuf> {
 pub fn sync_folder(path: &Path) -> io::Result<()> {
     path.parent().map_or(Ok(()), |folder| File::open(folder)?.sync_all())
 }
+
+/// What went wrong with a file, for the user.
+pub fn in_words(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "there is no space left".into(),
+        io::ErrorKind::FileTooLarge => "this drive cannot hold a file that large".into(),
+        io::ErrorKind::PermissionDenied => "it may not be read or changed".into(),
+        io::ErrorKind::NotFound => "it is not there".into(),
+        io::ErrorKind::ReadOnlyFilesystem => "this drive cannot be written to".into(),
+        _ => e.to_string(),
+    }
+}

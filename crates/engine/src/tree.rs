@@ -1,7 +1,7 @@
 //! One folder and all below it, without ever following a link out of it.
 //!
-//! This is the only code that touches save folders. Every path is walked name by name from the open root, so not even
-//! a link that appears between two steps can lead elsewhere.
+//! This is the only code that touches save folders, and folders of games while they are installed. Every path is walked
+//! name by name from the open root, so not even a link that appears between two steps can lead elsewhere.
 
 use machinecove_core::names::shown;
 use machinecove_core::saves::is_safe_path;

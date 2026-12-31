@@ -7,11 +7,13 @@
 //! A file is only ever deleted once the same contents are in a backup that was read back and checked. Nothing here
 //! may depend on code that runs when something is dropped: when the power goes, no code runs.
 
-use super::look::{Haul, Item, Roots, Trees, below, in_words};
-use super::store::{self, Backup, Details, Kept, Order, Sort, Spot, must_fit, read_item, read_kept};
-use super::tree::{Entry, Tree, What};
+use super::look::{Haul, Item, Roots, Trees, below};
+use super::store::{self, Backup, Details, Kept, Order, Sort, Spot, read_item, read_kept};
 use super::{Step, WORK_FOLDER, Watch};
 use crate::control::Playing;
+use crate::files::in_words;
+use crate::size::must_fit;
+use crate::tree::{Entry, Tree, What};
 use crate::{Error, Result, files};
 use machinecove_core::saves::{Place, Root};
 use serde::{Deserialize, Serialize};

@@ -3,9 +3,11 @@
 //! A backup is one zip with the files under `saves/<root>/` and a description, `details.json`. It may have been on a
 //! card in other machines, so nothing in it is believed before [`check`] has read all of it.
 
-use super::look::{Haul, Item, Trees, in_words};
-use super::tree::{Tree, What};
+use super::look::{Haul, Item, Trees};
 use super::{Step, WORK_FOLDER, Watch};
+use crate::files::in_words;
+use crate::size::must_fit;
+use crate::tree::{Tree, What};
 use crate::{Error, Result};
 use machinecove_core::names::is_unsafe_to_show;
 use machinecove_core::saves::{Place, Root, is_safe_path};
@@ -27,8 +29,6 @@ const DETAILS: &str = "details.json";
 const MOST_DETAILS: u64 = 64 * 1024 * 1024;
 const MOST_PLACES: usize = 200;
 const LONGEST_PATH: usize = 4096;
-/// Left free on every drive.
-pub const RESERVE: u64 = 64 * 1024 * 1024;
 /// How many copies made before a restore are kept for each game.
 pub const SAFETY_COPIES: usize = 5;
 const UNFINISHED: &str = ".unfinished-";
@@ -321,44 +321,6 @@ fn private_folder(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{} is a link", path.display())))
-}
-
-/// How much can still be written to the drive this is on.
-pub fn free_space(path: &Path) -> Result<u64> {
-    let there = path.ancestors().find(|p| p.exists()).unwrap_or(path);
-    let drive = rustix::fs::statvfs(there).map_err(|e| Error::at(there, in_words(&e.into())))?;
-    Ok(drive.f_bavail.saturating_mul(drive.f_frsize))
-}
-
-/// "1.4 GB", with the units that drives are sold in.
-pub fn size_in_words(bytes: u64) -> String {
-    let mut size = bytes as f64;
-    if bytes == 1 {
-        return "1 byte".into();
-    }
-    for unit in ["bytes", "KB", "MB", "GB"] {
-        if size < 999.5 {
-            return if size < 9.95 && unit != "bytes" {
-                format!("{size:.1} {unit}")
-            } else {
-                format!("{size:.0} {unit}")
-            };
-        }
-        size /= 1000.0;
-    }
-    format!("{size:.1} TB")
-}
-
-/// Fails if this much does not fit, with something to spare.
-pub(super) fn must_fit(path: &Path, bytes: u64, free: &dyn Fn(&Path) -> Result<u64>) -> Result<()> {
-    let (needed, free) = (bytes.saturating_add(RESERVE), free(path)?);
-    if free < needed {
-        return Err(Error::at(
-            path,
-            format!("not enough space: this needs {}, and {} are free", size_in_words(needed), size_in_words(free)),
-        ));
-    }
-    Ok(())
 }
 
 /// What to back up, and how.

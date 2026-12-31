@@ -1,8 +1,9 @@
 //! Finds the files that belong to save places, and folders that may be save places.
 
-use super::tree::{Entry, Tree, What};
 use super::{Step, WORK_FOLDER, Watch};
+use crate::files::in_words;
 use crate::steam::Steam;
+use crate::tree::{Entry, Tree, What};
 use crate::{Error, Result};
 use machinecove_core::saves::{Kind, Place, Root};
 use serde::{Deserialize, Serialize};
@@ -222,17 +223,4 @@ fn list(tree: &Tree, folder: &str) -> Result<Vec<Entry>> {
 
 pub(super) fn below(folder: &str, name: &str) -> String {
     if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") }
-}
-
-/// What went wrong with a file, for the user.
-pub(super) fn in_words(e: &std::io::Error) -> String {
-    use std::io::ErrorKind;
-    match e.kind() {
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "there is no space left".into(),
-        ErrorKind::FileTooLarge => "this drive cannot hold a file that large".into(),
-        ErrorKind::PermissionDenied => "it may not be read or changed".into(),
-        ErrorKind::NotFound => "it is not there".into(),
-        ErrorKind::ReadOnlyFilesystem => "this drive cannot be written to".into(),
-        _ => e.to_string(),
-    }
 }

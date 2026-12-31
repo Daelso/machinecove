@@ -6,10 +6,11 @@ use crate::session::{Entry, View};
 use jiff::{ToSpan, Zoned};
 use machinecove_core::names::shown;
 use machinecove_core::saves::{Kind, Place, Root};
-use machinecove_engine::saves::store::{Backup, Sort, size_in_words};
+use machinecove_engine::saves::store::{Backup, Sort};
 use machinecove_engine::saves::{
     Basis, Comparison, Doubt, Found, ListState, Registry, Shelf, Step, Survey, chosen_folder,
 };
+use machinecove_engine::size::size_in_words;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

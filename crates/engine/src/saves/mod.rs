@@ -4,21 +4,21 @@ pub mod list;
 pub mod look;
 pub mod restore;
 pub mod store;
-mod tree;
 
 use crate::control::Playing;
 use crate::steam::Steam;
 use crate::web::Download;
-use crate::{Error, Result, files};
+use crate::{Error, Result, files, lock};
+use files::in_words;
 use list::List;
-use look::{Haul, Roots, Trees, in_words};
+use look::{Haul, Roots, Trees};
 use machinecove_core::saves::{Fit, Kind, Place, Root, fitting, is_safe_path};
 use restore::{GivenUp, Job, Restored, Settled};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use store::{Backup, Order, Sort, Spot};
@@ -276,20 +276,10 @@ impl Saves<'_> {
         files::replace(&self.notes_file(), &bytes)
     }
 
-    /// Held for as long as the result lives, also against other copies of MachineCove. The system lets go of it if
-    /// the program ends.
+    /// Held for as long as the result lives, also against other copies of MachineCove.
     fn lock(&self) -> Result<File> {
-        let path = self.data.join("saves.lock");
-        let failed = |e: std::io::Error| Error::at(&path, in_words(&e));
-        std::fs::create_dir_all(self.data).map_err(failed)?;
-        let file = File::options().create(true).truncate(false).write(true).open(&path).map_err(failed)?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(TryLockError::WouldBlock) => {
-                Err(Error::new("MachineCove is already busy with saves in another window."))
-            }
-            Err(TryLockError::Error(e)) => Err(failed(e)),
-        }
+        lock::take(&self.data.join("saves.lock"))?
+            .ok_or_else(|| Error::new("MachineCove is already busy with saves in another window."))
     }
 
     fn roots(&self, game: &Subject) -> Roots {
