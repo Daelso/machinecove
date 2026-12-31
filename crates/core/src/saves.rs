@@ -51,14 +51,24 @@ impl Place {
         }
     }
 
-    /// The part of the path that has no wildcards yet. Everything that belongs here is this, or below it.
-    pub fn start(&self) -> &str {
-        if self.kind != Kind::Pattern {
-            return &self.path;
+    /// Whether a file somewhere below this folder could belong here, so that it is worth looking into.
+    pub fn may_hold(&self, folder: &str) -> bool {
+        let folder: Vec<String> = parts(folder).map(str::to_lowercase).collect();
+        let own: Vec<String> = parts(&self.path).map(str::to_lowercase).collect();
+        match self.kind {
+            Kind::Folder => folder.starts_with(&own) || own.starts_with(&folder),
+            Kind::Loose => own.starts_with(&folder),
+            Kind::Pattern => {
+                let own: Vec<Part> = own.iter().map(|p| Part::read(p)).collect();
+                covers(&own, &folder) || leads_into(&own, &folder)
+            }
         }
-        let plain = self.path.split('/').take_while(|p| Part::read(p).is_plain()).map(|p| p.len() + 1);
-        let end = plain.sum::<usize>().saturating_sub(1);
-        self.path.get(..end).unwrap_or_default()
+    }
+
+    /// Whether this folder itself belongs here, so that it is kept even when it is empty.
+    pub fn has_folder(&self, folder: &str) -> bool {
+        let is_top = || folder.to_lowercase() == self.path.to_lowercase();
+        self.kind != Kind::Loose && (self.covers(folder) || self.kind == Kind::Folder && is_top())
     }
 }
 
@@ -184,12 +194,23 @@ fn read_set(text: &str) -> Option<(Sign, &str)> {
 
 /// Whether the pattern fits the file, or a folder that the file is in.
 fn covers(pattern: &[Part], file: &[String]) -> bool {
-    let mut reached = vec![false; file.len() + 1];
+    beginnings(pattern, file).last().is_some_and(|all| all.iter().skip(1).any(|r| *r))
+}
+
+/// Whether a beginning of the pattern fits this folder.
+fn leads_into(pattern: &[Part], folder: &[String]) -> bool {
+    beginnings(pattern, folder).iter().any(|r| r.last() == Some(&true))
+}
+
+/// For each beginning of the pattern, which beginnings of the path it fits.
+fn beginnings(pattern: &[Part], path: &[String]) -> Vec<Vec<bool>> {
+    let mut reached = vec![false; path.len() + 1];
     if let Some(first) = reached.first_mut() {
         *first = true;
     }
+    let mut all = vec![reached.clone()];
     for part in pattern {
-        let mut next = vec![false; file.len() + 1];
+        let mut next = vec![false; path.len() + 1];
         let mut open = false;
         for (i, slot) in next.iter_mut().enumerate() {
             let before = |i: usize| reached.get(i).copied().unwrap_or_default();
@@ -197,12 +218,13 @@ fn covers(pattern: &[Part], file: &[String]) -> bool {
                 open |= before(i);
                 open
             } else {
-                i.checked_sub(1).is_some_and(|b| before(b) && file.get(b).is_some_and(|name| part.fits(name)))
+                i.checked_sub(1).is_some_and(|b| before(b) && path.get(b).is_some_and(|name| part.fits(name)))
             };
         }
         reached = next;
+        all.push(reached.clone());
     }
-    reached.iter().skip(1).any(|r| *r)
+    all
 }
 
 /// Whether this names something below a folder and can never lead out of it.

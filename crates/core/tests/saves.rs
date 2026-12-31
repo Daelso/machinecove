@@ -69,17 +69,33 @@ fn a_hostile_pattern_takes_no_time() {
 }
 
 #[test]
-fn looking_starts_before_the_first_wildcard() {
-    for (kind, path, start) in [
-        (Kind::Pattern, "Saves/*.dat", "Saves"),
-        (Kind::Pattern, "*.dat", ""),
-        (Kind::Pattern, "a/b/c[1]/d", "a/b"),
-        (Kind::Pattern, "a/b[", "a/b["),
-        (Kind::Pattern, "a/one.sav", "a/one.sav"),
-        (Kind::Folder, "a/*", "a/*"),
+fn only_folders_that_could_hold_something_are_looked_into() {
+    for (kind, path, folder, worth) in [
+        (Kind::Folder, "a/b", "A", true),
+        (Kind::Folder, "a/b", "a/b", true),
+        (Kind::Folder, "a/b", "a/b/c", true),
+        (Kind::Folder, "a/b", "a/c", false),
+        (Kind::Loose, "a/b", "a", true),
+        (Kind::Loose, "a/b", "a/b", true),
+        (Kind::Loose, "a/b", "a/b/c", false),
+        (Kind::Pattern, "*.dat", "a", false),
+        (Kind::Pattern, "a/*/x.dat", "a", true),
+        (Kind::Pattern, "a/*/x.dat", "a/b", true),
+        (Kind::Pattern, "a/*/x.dat", "a/b/c", false),
+        (Kind::Pattern, "a/b*", "a/bc/d", true),
+        (Kind::Pattern, "a/**/x.dat", "a/b/c/d", true),
+        (Kind::Pattern, "a/**/x.dat", "b", false),
     ] {
-        assert_eq!(place(kind, path).start(), start, "{path}");
+        assert_eq!(place(kind, path).may_hold(folder), worth, "{path} and {folder}");
     }
+}
+
+#[test]
+fn a_place_has_its_own_folders() {
+    assert!(place(Kind::Folder, "a/b").has_folder("a/B") && place(Kind::Folder, "a/b").has_folder("a/b/c"));
+    assert!(!place(Kind::Folder, "a/b").has_folder("a"));
+    assert!(place(Kind::Pattern, "a/b*").has_folder("a/bc") && !place(Kind::Pattern, "a/b/*.sav").has_folder("a/b"));
+    assert!(!place(Kind::Loose, "a").has_folder("a") && !place(Kind::Loose, "a").has_folder("a/b"));
 }
 
 #[test]
@@ -209,8 +225,11 @@ proptest! {
     ) {
         if let Some(p) = place_from_list(&format!("{start}{rest}")) {
             prop_assert!(is_safe_path(&p.path), "{:?}", p);
-            let _ = p.covers("users/steamuser/Documents/a");
-            prop_assert!(p.path.starts_with(p.start()));
+            for file in ["users/steamuser/Documents/a", "a/a", "users/steamuser/a/a/a"] {
+                // A file that belongs here is always reached.
+                let mut folders = file.match_indices('/').filter_map(|(i, _)| file.get(..i));
+                prop_assert!(!p.covers(file) || folders.all(|f| p.may_hold(f)), "{:?} and {}", p, file);
+            }
         }
     }
 }
