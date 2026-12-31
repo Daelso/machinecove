@@ -497,6 +497,28 @@ fn an_installer_is_never_added_whatever_was_chosen() {
     assert!(plan.notes.iter().any(|n| n.title == "Dark Cave" && n.text == "Ready to install, version 1.4"));
 }
 
+/// In the window it is an installer like the others, with the reason why it cannot be unpacked. A folder may hold several
+/// of them, also beside one from GOG.
+#[test]
+fn what_is_not_from_gog_says_so_in_the_list() {
+    let desk = Desk::new();
+    let other = cave().publisher("Somebody Else");
+    let loose = desk.w.put(&other, "", "setup_other");
+    for stem in ["setup_one", "setup_two"] {
+        desk.w.put(&other, "Two", stem);
+    }
+    desk.w.put(&cave(), "Mixed", "setup_cave");
+    write(desk.w.root().join("Mixed/tools/setup.exe"), FakeExe::gui().build()).unwrap();
+    let plan = desk.plan(&[desk.w.scan()], &Options::default());
+    for place in [loose, desk.w.root().join("Two"), desk.w.root().join("Mixed")] {
+        let listed = plan.games.iter().find(|g| g.place == place).unwrap();
+        assert_eq!(listed.status, Status::Installer(Box::new(Offer::No(Refusal::NotGog))), "{}", place.display());
+        assert!(!listed.included);
+        let words = "needs installing, and is not from GOG";
+        assert!(plan.notes.iter().any(|n| n.title == listed.title && n.text == words), "{:?}", plan.notes);
+    }
+}
+
 #[test]
 fn an_installer_added_by_hand_is_not_taken_over_while_it_is_copied() {
     for folder in ["", "Cave"] {

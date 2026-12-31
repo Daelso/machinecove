@@ -4,6 +4,7 @@
 
 use crate::art::{self, Look};
 use crate::installs::Unsettled;
+use crate::installs::read::Refusal;
 use crate::library::{Game, GogStart, Library, Written};
 use crate::offer::Offer;
 use crate::scan::{Found, ScanResult, must_wait};
@@ -73,7 +74,7 @@ pub enum Status {
     InSteam(u32),
     /// It cannot be added, for this reason.
     NotReady(String),
-    /// Not a game, but one of GOG's installers. It is never added.
+    /// Not a game, but an installer. It is never added.
     Installer(Box<Offer>),
 }
 
@@ -309,6 +310,16 @@ impl Planner<'_> {
         self.games.push(Listed { place, title: title.into(), exe, tool, launch, programs, status, included, install });
     }
 
+    /// Something that cannot be added as it is. Nothing happens for what is no game.
+    fn list_unusable(&mut self, found: &Found, title: &str) {
+        let Some(why) = not_ready(&found.detection.verdict) else { return };
+        // If there is something to decide about it, only a game has a page for that.
+        let is_installer = found.detection.verdict == Verdict::NeedsInstalling && found.install.is_none();
+        let status =
+            if is_installer { Status::Installer(Box::new(Offer::No(Refusal::NotGog))) } else { Status::NotReady(why) };
+        self.list(found, title, status, false);
+    }
+
     /// The options a game will have after this plan. Asked before the plan touches its shortcut.
     fn launch(&self, known: Option<&Game>, found: &Found, choice: Option<&Choice>, status: &Status) -> Launch {
         let in_steam = |id| self.shortcuts.find(id).map(|s| s.launch_options);
@@ -402,9 +413,7 @@ impl Planner<'_> {
         }
         let Some(exe) = &found.exe else {
             self.explain_skip(&title, &found.detection.verdict);
-            if let Some(why) = not_ready(&found.detection.verdict) {
-                self.list(found, &title, Status::NotReady(why), false);
-            }
+            self.list_unusable(found, &title);
             return Ok(());
         };
         if choice.include == Some(false) {
@@ -433,9 +442,7 @@ impl Planner<'_> {
             }
             other => {
                 self.explain_skip(&title, other);
-                if let Some(why) = not_ready(other) {
-                    self.list(found, &title, Status::NotReady(why), false);
-                }
+                self.list_unusable(found, &title);
                 return Ok(());
             }
         };
@@ -785,7 +792,7 @@ impl Planner<'_> {
         let text = match verdict {
             Verdict::Sure => return,
             Verdict::Check(why) => format!("not added until you check it: {why}"),
-            Verdict::NeedsInstalling => "needs installing: only an installer was found".into(),
+            Verdict::NeedsInstalling => "needs installing, and is not from GOG".into(),
             Verdict::StillCopying(file) => format!("still copying ({file}); scan again when it has finished"),
             Verdict::Installing => "MachineCove is installing it in another window".into(),
             Verdict::Interrupted => "installing was interrupted, so it is left alone until you decide about it".into(),
@@ -799,7 +806,7 @@ impl Planner<'_> {
 /// Why something that looks like a game cannot be added yet. `None` for things that are not games.
 fn not_ready(verdict: &Verdict) -> Option<String> {
     match verdict {
-        Verdict::NeedsInstalling => Some("Needs installing first: only an installer was found".into()),
+        Verdict::NeedsInstalling => Some(Refusal::NotGog.to_string()),
         Verdict::StillCopying(_) => Some("Still copying".into()),
         Verdict::Installing => Some("Installing".into()),
         Verdict::Interrupted => Some("Installing was interrupted".into()),

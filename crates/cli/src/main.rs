@@ -240,7 +240,7 @@ fn print_game(game: &Found, width: usize, explain: bool) {
     let (label, why) = match &game.detection.verdict {
         Verdict::Sure => ("ready", String::new()),
         Verdict::Check(why) => ("check", why.clone()),
-        Verdict::NeedsInstalling => ("needs installing", "only an installer was found".into()),
+        Verdict::NeedsInstalling => ("needs installing", "not from GOG, so MachineCove cannot unpack it".into()),
         Verdict::StillCopying(file) => ("still copying", file.clone()),
         Verdict::Installing => ("installing", "MachineCove is at work in another window".into()),
         Verdict::Interrupted => ("interrupted", "installing it did not come to its end".into()),

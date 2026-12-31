@@ -133,7 +133,7 @@ pub struct Entry {
     pub ticked: bool,
     /// `None` for installers, and for shortcuts that are not MachineCove's business.
     pub game: Option<Game>,
-    /// Set for an installer from GOG.
+    /// Set for an installer.
     pub offer: Option<Box<Offer>>,
     /// What the user has to decide about how it was installed.
     pub install: Option<Unsettled>,
@@ -169,7 +169,7 @@ pub struct Game {
 pub enum State {
     /// Could be added.
     Waiting,
-    /// Not a game, but one of GOG's installers.
+    /// Not a game, but an installer.
     Installer,
     /// Could be added, but the user or Steam said no before.
     Declined,

@@ -614,7 +614,7 @@ fn older_installers_with_rar_files_are_recognised() {
 #[test]
 fn refusals_have_the_words_of_the_page() {
     for (refusal, text) in [
-        (Refusal::NotGog, "This installer is not from GOG. MachineCove can only unpack GOG's."),
+        (Refusal::NotGog, "This needs installing, and is not from GOG. MachineCove can only unpack GOG's installers."),
         (Refusal::RarParts, "This is an older kind of GOG installer that MachineCove cannot unpack."),
         (Refusal::Unreadable("why".into()), "MachineCove cannot read this installer: why"),
         (Refusal::PartMissing("x-1.bin".into()), "A part is missing: x-1.bin. Copy it next to the installer."),

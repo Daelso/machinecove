@@ -1274,7 +1274,11 @@ mod tests {
         let bench = Bench::new();
         let part = "setup_game-2.bin".to_string();
         for (refusal, words, more) in [
-            (Refusal::NotGog, "This installer is not from GOG. MachineCove can only unpack GOG's.", "copy its folder"),
+            (
+                Refusal::NotGog,
+                "This needs installing, and is not from GOG. MachineCove can only unpack GOG's installers.",
+                "copy its folder",
+            ),
             (
                 Refusal::RarParts,
                 "This is an older kind of GOG installer that MachineCove cannot unpack.",

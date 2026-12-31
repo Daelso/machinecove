@@ -67,7 +67,9 @@ impl Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotGog => f.write_str("This installer is not from GOG. MachineCove can only unpack GOG's."),
+            Self::NotGog => {
+                f.write_str("This needs installing, and is not from GOG. MachineCove can only unpack GOG's installers.")
+            }
             Self::RarParts => f.write_str("This is an older kind of GOG installer that MachineCove cannot unpack."),
             Self::Unreadable(why) => write!(f, "MachineCove cannot read this installer: {why}"),
             Self::PartMissing(name) => write!(f, "A part is missing: {name}. Copy it next to the installer."),
