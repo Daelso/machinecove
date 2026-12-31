@@ -10,7 +10,7 @@ use crate::live::Shown;
 use crate::plan::Change;
 use crate::scan::{ScanOptions, scan};
 use crate::settings::Settings;
-use crate::trip::{Session, trip};
+use crate::trip::{SETTLED, Session, trip};
 use crate::web::Web;
 use crate::{Error, Result, files, here};
 use machinecove_core::shortcuts::Field;
@@ -73,6 +73,12 @@ fn leave_report(data: &Path, result: &Result<String>) -> Result<()> {
         Err(e) => Report { worked: false, text: e.to_string() },
     };
     files::replace(&report_file(data), &serde_json::to_vec(&report).map_err(|e| Error::new(e.to_string()))?)
+}
+
+/// How long a trip to Desktop Mode would still wait for Steam to settle. See [`SETTLED`].
+pub fn rest() -> Result<Duration> {
+    let steam = LinuxSteam::new(&here::find_steam()?.root);
+    Ok(if steam.is_gaming()? { SETTLED.saturating_sub(steam.gaming_for()?) } else { Duration::ZERO })
 }
 
 /// Starts the helper. The caller must close right away.
@@ -243,6 +249,9 @@ impl LinuxSession {
 impl Session for LinuxSession {
     fn is_gaming(&self) -> Result<bool> {
         self.steam.is_gaming()
+    }
+    fn gaming_for(&self) -> Result<Duration> {
+        self.steam.gaming_for()
     }
     fn game_running(&self) -> Result<bool> {
         Ok(self.steam.state()?.game_running)

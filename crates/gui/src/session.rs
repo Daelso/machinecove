@@ -442,6 +442,11 @@ impl Core {
             return Ok(());
         }
         if gaming || here::started_by_steam() {
+            // Leaving Gaming Mode too soon after it started looks like a crash to SteamOS.
+            while let rest @ 1.. = errand::rest()?.as_secs() {
+                say(&format!("Steam has just started. Going on in {rest} seconds"));
+                std::thread::sleep(Duration::from_secs(1));
+            }
             say(if gaming { "Going to Desktop Mode" } else { "Closing" });
             errand::send(errand)?;
             news(News::Leave);

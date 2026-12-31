@@ -108,7 +108,9 @@ below it.
 | ☰ | Esc | Menu |
 
 Steam only reads its list of games when it starts. In Desktop Mode, Steam closes for a moment and comes back. In Gaming
-Mode, the screen goes to Desktop Mode for about a minute and returns by itself.
+Mode, the screen goes to Desktop Mode for about a minute and returns by itself. If Steam has only just started,
+MachineCove waits until it has been up for a minute and a half: SteamOS takes several short sessions in a row for a broken
+Steam, and would reset it.
 
 <img src="docs/pictures/confirm.png" width="410" alt="Every change is shown before it is made"> <img src="docs/pictures/options.png" width="410" alt="Title, cover, program and Proton can be changed for each game">
 
