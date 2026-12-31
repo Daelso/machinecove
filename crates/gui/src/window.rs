@@ -288,6 +288,9 @@ impl Window {
             Act::EndIntro => {
                 self.save_introduced();
                 self.pages.clear();
+                if self.view.trouble.is_some() {
+                    self.pages.push((Page::NoSteam, 0));
+                }
                 self.show_sheet();
             }
             Act::Quit => {
@@ -833,6 +836,7 @@ impl Window {
         let headline = match waiting {
             _ if self.looking || !self.ready => "Looking through your folders".to_string(),
             _ if no_folders => "Welcome to MachineCove".into(),
+            _ if self.view.trouble.is_some() => "Steam is not ready".into(),
             0 if unready == 1 => "1 game is not ready yet".into(),
             0 if unready > 1 => format!("{unready} games are not ready yet"),
             0 => "All games added".into(),
@@ -844,6 +848,8 @@ impl Window {
         app.set_rest(
             if no_folders {
                 "Open the menu and choose the folder that holds your games."
+            } else if self.view.trouble.is_some() {
+                "Start Steam and sign in once. Then open the menu and choose \"Look for new games\"."
             } else {
                 "Nothing is waiting. Copy a game into your folder and it shows up here."
             }

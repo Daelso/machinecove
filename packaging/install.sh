@@ -8,6 +8,7 @@ set -eu
 base="${MACHINECOVE_UPDATE_URL:-https://github.com/Daelso/machinecove/releases/latest/download}"
 folder="$HOME/.local/bin"
 program="$folder/machinecove"
+id=io.github.daelso.machinecove
 
 fail() {
     echo "MachineCove was not installed: $1" >&2
@@ -21,10 +22,12 @@ main() {
         "") ;;
         --open) open=yes ;;
         --remove)
-            [ ! -x "$program" ] || "$program" launcher --remove
-            rm -f "$program" "$program.previous"
+            data="${XDG_DATA_HOME:-$HOME/.local/share}"
+            # Not left to the program, which may be broken.
+            rm -f "$program" "$program.previous" "$data/applications/$id.desktop" \
+                "$data/icons/hicolor/256x256/apps/$id.png"
             echo "MachineCove is removed. Your games, and what is in Steam, stay as they are."
-            echo "Its settings and backups are still in ${XDG_DATA_HOME:-$HOME/.local/share}/machinecove."
+            echo "Its settings and backups are still in $data/machinecove."
             return
             ;;
         *) fail "unknown option $1" ;;

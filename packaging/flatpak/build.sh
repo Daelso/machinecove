@@ -24,11 +24,9 @@ appstreamcli validate --no-net "$here/../$id.metainfo.xml"
 appstreamcli compose --prefix=/ --origin=$id --components=$id --result-root="$app/files" \
     --data-dir="$app/files/share/app-info/xmls" --icons-dir="$app/files/share/app-info/icons/flatpak" "$app/files"
 
-# What the desktop sees. Flatpak wants the command spelled out here.
+# What the desktop sees. Flatpak itself puts `flatpak run` into the command when it installs this.
 mkdir -p "$app/export/share"
 cp -R "$app/files/share/applications" "$app/files/share/icons" "$app/files/share/metainfo" "$app/export/share/"
-sed -i "s|^Exec=.*|Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=machinecove $id|; /^Exec=/a X-Flatpak=$id" \
-    "$app/export/share/applications/$id.desktop"
 
 rm -rf "$out/repo"
 mkdir -p "$out"

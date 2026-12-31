@@ -143,7 +143,8 @@ next start.
   also undoes newer shortcuts and may sign you out of Steam.
 - **An update was bad.** `machinecove update --go-back` (not for the Flatpak).
 
-The commands are in `~/.local/bin/machinecove` if you used the installer. For anything else,
+Where `machinecove` is depends on how you installed it: `~/.local/bin/machinecove` with the installer,
+`flatpak run io.github.daelso.machinecove` with the Flatpak, and the file itself with the AppImage. For anything else,
 [open an issue](https://github.com/Daelso/machinecove/issues).
 
 ## Privacy and safety

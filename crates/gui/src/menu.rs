@@ -102,11 +102,7 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
     Some(match page {
         Page::Main => main_menu(view),
         Page::Intro(stop) => intro::sheet(*stop, view),
-        Page::NoSteam => Sheet {
-            title: "Steam is not ready".into(),
-            text: view.trouble.clone()?,
-            rows: vec![Row::new("Look again", "", Act::Scan), Row::new("Close MachineCove", "", Act::Quit)],
-        },
+        Page::NoSteam => no_steam(view)?,
         Page::Game(key) => game(find(key)?, view),
         Page::Rename(key) => rename(find(key)?, settings),
         Page::Program(key) => program(find(key)?, settings),
@@ -125,7 +121,7 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
                 })
                 .collect(),
         },
-        Page::Confirm => confirm(view),
+        Page::Confirm => no_steam(view).unwrap_or_else(|| confirm(view)),
         Page::Undo => Sheet {
             title: "Take back the last change?".into(),
             text: format!("This undoes: {}. {}", listed(&view.undo), what_happens(view)),
@@ -149,6 +145,14 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
         Page::Note { title, text } => {
             Sheet { title: title.clone(), text: text.clone(), rows: vec![Row::new("OK", "", Act::Back)] }
         }
+    })
+}
+
+fn no_steam(view: &View) -> Option<Sheet> {
+    Some(Sheet {
+        title: "Steam is not ready".into(),
+        text: view.trouble.clone()?,
+        rows: vec![Row::new("Look again", "", Act::Scan), Row::new("Close MachineCove", "", Act::Quit)],
     })
 }
 
@@ -607,6 +611,18 @@ mod tests {
         for page in [Page::Undo, Page::AddSelf] {
             assert!(sheet(&page, &v).unwrap().text.contains("Steam closes for a moment"));
         }
+    }
+
+    #[test]
+    fn without_steam_nothing_claims_to_be_up_to_date() {
+        let mut v = View { trouble: Some("Steam was not found.".into()), ..View::default() };
+        for page in [Page::NoSteam, Page::Confirm] {
+            let s = sheet(&page, &v).unwrap();
+            assert_eq!((s.text.as_str(), &s.rows[0].act), ("Steam was not found.", &Act::Scan));
+        }
+        v.trouble = None;
+        assert_eq!(sheet(&Page::NoSteam, &v), None);
+        assert_eq!(sheet(&Page::Confirm, &v).unwrap().title, "Steam is up to date");
     }
 
     #[test]

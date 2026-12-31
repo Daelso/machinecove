@@ -66,14 +66,14 @@ fn folder(view: &View) -> Sheet {
     let (said, rows) = if view.looking {
         ("Looking for games...".to_string(), vec![next("Next", Stop::Proton), change])
     } else if !view.unread.is_empty() {
-        (format!("Could not be read: {}", view.unread.join("; ")), vec![change, next("Next", Stop::Proton)])
+        (format!("Could not be read: {}", view.unread.join("; ")), vec![next("Next", Stop::Proton), change])
     } else if view.trouble.is_some() {
         let said = "MachineCove shows what is inside once it has found Steam. That comes next.";
         (said.into(), vec![next("Next", Stop::Proton), change])
     } else if found == 0 {
         let said = "No games in here yet. Each game needs a folder of its own. If you have not copied any yet, go on: \
                     they show up by themselves later.";
-        (said.into(), vec![change, next("Next", Stop::Proton)])
+        (said.into(), vec![next("Next", Stop::Proton), change])
     } else {
         let games = if found == 1 { "Found 1 game.".to_string() } else { format!("Found {found} games.") };
         let rest = match unready {
@@ -205,12 +205,16 @@ mod tests {
         let first = sheet(Stop::Folder, &View::default());
         assert_eq!(first.rows[0].act, Act::Open(Page::Browse(None)));
         let mut v = view(true);
-        assert!(sheet(Stop::Folder, &v).text.contains("No games in here yet"));
+        let none = sheet(Stop::Folder, &v);
+        assert!(none.text.contains("No games in here yet"));
         v.entries = vec![entry(State::Waiting), entry(State::NotReady)];
         let s = sheet(Stop::Folder, &v);
         assert!(s.text.contains("/games") && s.text.contains("Found 2 games. 1 is not ready yet"), "{}", s.text);
         v.looking = true;
-        assert!(sheet(Stop::Folder, &v).text.contains("Looking for games"));
+        let looking = sheet(Stop::Folder, &v);
+        assert!(looking.text.contains("Looking for games"));
+        // The page changes by itself, so a row must not become another one under the user's thumb.
+        assert!(labels(&looking) == labels(&none) && labels(&s) == labels(&none));
     }
 
     #[test]
