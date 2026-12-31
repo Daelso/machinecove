@@ -150,6 +150,12 @@ impl Trees {
         Ok(haul)
     }
 
+    /// The names of the folders in this one, without links.
+    pub(super) fn folders(&self, root: Root, path: &str) -> Result<Vec<String>> {
+        let Some(tree) = self.tree(root) else { return Ok(Vec::new()) };
+        Ok(list(tree, path)?.into_iter().filter(|e| e.what == What::Folder).map(|e| e.name).collect())
+    }
+
     /// Folders in the Proton data that something other than Wine wrote files to.
     pub fn candidates(&self, watch: &dyn Watch) -> Result<Vec<Place>> {
         let Some(tree) = &self.proton else { return Ok(Vec::new()) };

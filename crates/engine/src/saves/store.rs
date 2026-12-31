@@ -260,7 +260,7 @@ impl Spot {
 }
 
 /// Orders backups by the time in their names, and those of the same second by their number.
-fn age_key(file: &Path) -> (String, u32) {
+pub(super) fn age_key(file: &Path) -> (String, u32) {
     let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let number = name.rsplit('-').next().filter(|n| n.len() < 6).and_then(|n| n.parse().ok()).unwrap_or(1);
     (name.chars().take(17).collect(), number)

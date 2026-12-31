@@ -199,6 +199,7 @@ impl World {
             spot: &self.spot,
             own_spot: &self.spot,
             journals: &journals,
+            agreed: &places(),
             playing: &|| *self.playing.borrow(),
             free: &|_| Ok(u64::MAX),
             now: self.time(),
@@ -629,6 +630,8 @@ fn a_restore_that_cannot_work_is_refused_before_anything_happens() {
     let w = World::new();
     let e = w.with_job(|job| restore(&Job { app_id: 8, ..*job }, &w.backup.file, &Quiet)).unwrap_err();
     assert!(e.0.contains("another game"), "{e}");
+    let e = w.with_job(|job| restore(&Job { agreed: &places()[1..], ..*job }, &w.backup.file, &Quiet)).unwrap_err();
+    assert!(e.0.contains("other folders"), "{e}");
     let e = w.with_job(|job| restore(&Job { free: &|_| Ok(1000), ..*job }, &w.backup.file, &Quiet)).unwrap_err();
     assert!(e.0.contains("space") && picture(&w.top()) == w.now, "{e}");
 }
