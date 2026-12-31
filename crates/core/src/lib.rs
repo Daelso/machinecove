@@ -9,6 +9,7 @@ pub mod error;
 pub mod launch;
 pub mod names;
 pub mod pe;
+pub mod saves;
 pub mod shortcuts;
 pub mod title;
 pub mod tvdf;

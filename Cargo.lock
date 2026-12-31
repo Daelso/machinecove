@@ -2981,6 +2981,7 @@ dependencies = [
  "crc32fast",
  "machinecove-testkit",
  "proptest",
+ "serde",
 ]
 
 [[package]]
