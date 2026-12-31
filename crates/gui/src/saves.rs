@@ -333,11 +333,11 @@ fn ask(ask: SavesAsk) -> Act {
     Act::Saves(Do::Ask(ask))
 }
 
-fn back(label: &str) -> Row {
+pub fn back(label: &str) -> Row {
     Row::new(label, "", Act::Back)
 }
 
-fn page(title: impl Into<String>, text: impl Into<String>, rows: Vec<Row>) -> Sheet {
+pub fn page(title: impl Into<String>, text: impl Into<String>, rows: Vec<Row>) -> Sheet {
     Sheet { title: title.into(), text: text.into(), rows }
 }
 
@@ -366,7 +366,7 @@ pub fn lamp(old: &Sheet, at: usize, new: &Sheet) -> usize {
 }
 
 /// The first few, so that a long list leaves room for the rest of the page.
-fn first_few(all: Vec<String>, most: usize) -> String {
+pub fn first_few(all: Vec<String>, most: usize) -> String {
     let more = all.len().saturating_sub(most);
     let mut text = all.into_iter().take(most).collect::<Vec<_>>().join(", ");
     if more > 0 {
@@ -475,10 +475,15 @@ pub fn place_in_words(place: &Place) -> (String, String) {
 }
 
 /// A name from the disk or from a backup, which may hold anything, so that it cannot pass for text of ours.
-fn readable(name: &str) -> String {
-    let name = shown(name);
-    let start: String = name.chars().take(60).collect();
-    if start.len() < name.len() { format!("{start}…") } else { name }
+pub fn readable(name: &str) -> String {
+    start(name, 60)
+}
+
+/// The same with this many letters.
+pub fn start(text: &str, most: usize) -> String {
+    let text = shown(text);
+    let start: String = text.chars().take(most).collect();
+    if start.len() < text.len() { format!("{start}…") } else { text }
 }
 
 fn name_and_folder(place: &Place) -> (String, String) {
@@ -508,22 +513,24 @@ fn name_and_folder(place: &Place) -> (String, String) {
     (label, inside.unwrap_or_else(|| start.into()))
 }
 
+/// How far something is, in bytes.
+pub fn so_far(words: &str, done: u64, all: u64) -> String {
+    // Small ones are over before anybody could read this.
+    if all < 10_000_000 {
+        words.to_string()
+    } else {
+        format!("{words}, {} of {}", size_in_words(done), size_in_words(all))
+    }
+}
+
 /// What is about to happen, for the user who waits.
 pub fn step_in_words(step: Step, is_restore: bool) -> String {
-    let of = |words: &str, done: u64, all: u64| {
-        // Small ones are over before anybody could read this.
-        if all < 10_000_000 {
-            words.to_string()
-        } else {
-            format!("{words}, {} of {}", size_in_words(done), size_in_words(all))
-        }
-    };
     match step {
         Step::Looking => "Looking at the saves".into(),
-        Step::Copying { done, all } if is_restore => of("Backing up what is there now", done, all),
-        Step::Copying { done, all } => of("Backing up", done, all),
-        Step::Checking { done, all } => of("Checking", done, all),
-        Step::Unpacking { done, all } => of("Unpacking the backup", done, all),
+        Step::Copying { done, all } if is_restore => so_far("Backing up what is there now", done, all),
+        Step::Copying { done, all } => so_far("Backing up", done, all),
+        Step::Checking { done, all } => so_far("Checking", done, all),
+        Step::Unpacking { done, all } => so_far("Unpacking the backup", done, all),
         Step::Swapping => "Putting the saves in place".into(),
         Step::PuttingBack => "Putting back the saves from before".into(),
         Step::CleaningUp => "Clearing up".into(),
@@ -1008,7 +1015,7 @@ fn backup(key: &str, backup: &Backup, view: &View) -> Sheet {
 const RESTORE: &str = "Restore this backup";
 
 /// What went wrong, cut to what a page has room for.
-fn readable_text(e: &str) -> String {
+pub fn readable_text(e: &str) -> String {
     let start: String = e.chars().take(200).collect();
     if start.len() < e.len() { format!("{start}…") } else { start }
 }
@@ -1118,6 +1125,8 @@ mod tests {
                 app_id: Some(7),
                 shared_by: vec!["Captain".into()],
             }),
+            offer: None,
+            install: None,
         }
     }
 

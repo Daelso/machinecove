@@ -1,6 +1,7 @@
 //! The introduction: five pages of the side panel that explain MachineCove and set it up on the way.
 
 use crate::menu::{Act, Page, Row, Sheet, what_happens};
+use crate::saves::count;
 use crate::session::{State, View, name, tool_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,7 @@ fn folder(view: &View) -> Sheet {
     let list = folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("\n");
     let change = Row::new("Change folders", "", Act::Open(Page::Folders));
     let found = view.entries.iter().filter(|e| e.game.is_some()).count();
+    let installers = view.entries.iter().filter(|e| e.state == State::Installer).count();
     let unready = view.entries.iter().filter(|e| e.state == State::NotReady).count();
     let (said, rows) = if view.looking {
         ("Looking for games...".to_string(), vec![next("Next", Stop::Proton), change])
@@ -70,18 +72,19 @@ fn folder(view: &View) -> Sheet {
     } else if view.trouble.is_some() {
         let said = "MachineCove shows what is inside once it has found Steam. That comes next.";
         (said.into(), vec![next("Next", Stop::Proton), change])
-    } else if found == 0 {
+    } else if found + installers == 0 {
         let said = "No games in here yet. Each game needs a folder of its own. If you have not copied any yet, go on: \
                     they show up by themselves later.";
         (said.into(), vec![next("Next", Stop::Proton), change])
     } else {
-        let games = if found == 1 { "Found 1 game.".to_string() } else { format!("Found {found} games.") };
+        let all = [(found, "game"), (installers, "installer")].into_iter().filter(|(n, _)| *n > 0);
+        let all = all.map(|(n, what)| count(n, what)).collect::<Vec<_>>().join(" and ");
         let rest = match unready {
             0 => String::new(),
             1 => " 1 is not ready yet, and its page says why.".into(),
             n => format!(" {n} are not ready yet, and their pages say why."),
         };
-        (format!("{games}{rest}"), vec![next("Next", Stop::Proton), change])
+        (format!("Found {all}.{rest}"), vec![next("Next", Stop::Proton), change])
     };
     Sheet { title, text: format!("{list}\n\n{said}"), rows }
 }
@@ -186,7 +189,17 @@ mod tests {
             app_id: None,
             shared_by: vec![],
         };
-        Entry { key, title, about: String::new(), source: Source::None, state, ticked: true, game: Some(game) }
+        Entry {
+            key,
+            title,
+            about: String::new(),
+            source: Source::None,
+            state,
+            ticked: true,
+            game: Some(game),
+            offer: None,
+            install: None,
+        }
     }
 
     /// Follows the first way forward from every page, whatever state the computer is in.
@@ -219,6 +232,12 @@ mod tests {
         v.entries = vec![entry(State::Waiting), entry(State::NotReady)];
         let s = sheet(Stop::Folder, &v);
         assert!(s.text.contains("/games") && s.text.contains("Found 2 games. 1 is not ready yet"), "{}", s.text);
+        let installer = Entry { game: None, ..entry(State::Installer) };
+        v.entries.push(installer.clone());
+        let with_one = sheet(Stop::Folder, &v).text;
+        assert!(with_one.contains("Found 2 games and 1 installer. 1 is not ready yet"), "{with_one}");
+        let only = View { entries: vec![installer.clone(), installer], ..v.clone() };
+        assert!(sheet(Stop::Folder, &only).text.contains("Found 2 installers."));
         v.looking = true;
         let looking = sheet(Stop::Folder, &v);
         assert!(looking.text.contains("Looking for games"));

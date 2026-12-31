@@ -23,6 +23,9 @@ pub struct Settings {
     /// Take games out of Steam when their folder is gone.
     #[serde(default)]
     pub remove_missing: bool,
+    /// Delete a GOG installer once its game is safely there.
+    #[serde(default)]
+    pub delete_installers: bool,
     /// Where the user last picked a picture from.
     #[serde(default)]
     pub picture_folder: Option<PathBuf>,
@@ -48,6 +51,7 @@ impl Default for Settings {
             user: None,
             tool: None,
             remove_missing: false,
+            delete_installers: false,
             picture_folder: None,
             lookups: true,
             introduced: false,

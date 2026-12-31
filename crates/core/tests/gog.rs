@@ -245,6 +245,13 @@ fn languages_are_known_by_number_and_code() {
         assert_eq!(Language::coded(&code.to_lowercase()).map(|l| l.code), Some(code));
     }
     assert!(Language::numbered(0).is_none() && Language::numbered(9999).is_none());
+    // What the user reads, and Steam's name for what Steam itself is used in.
+    let name = |code: &str| Language::coded(code).map(|l| l.name);
+    assert_eq!((name("en-US"), name("en-GB")), (Some("English"), Some("English (UK)")));
+    assert_eq!((name("zh-Hans"), name("af-ZA")), (Some("Chinese (simplified)"), Some("Afrikaans")));
+    assert_eq!(Language::of_steam("koreana").map(|l| l.name), Some("Korean"));
+    assert_eq!(Language::of_steam("english").map(|l| l.code), Some("en-US"));
+    assert!(Language::of_steam("").is_none());
     assert!(Language::coded("").is_none() && Language::coded("xx-YY").is_none());
 }
 

@@ -2,6 +2,7 @@
 //! hears [`News`].
 
 use crate::covers::Source;
+use crate::installs::InstallsView;
 use crate::saves::{self, General, NoGeneral, SavesAsk, SavesNews, SavesView};
 use machinecove_core::detect::Verdict;
 use machinecove_core::shortcuts::{Field, Shortcuts};
@@ -12,10 +13,11 @@ use machinecove_engine::control::{LinuxSteam, Mode};
 use machinecove_engine::cove::{self, Cove, Dressed};
 use machinecove_engine::errand::{self, Errand};
 use machinecove_engine::here;
-use machinecove_engine::installs::Case;
 use machinecove_engine::installs::read::Memory;
+use machinecove_engine::installs::{Case, Unsettled};
 use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
+use machinecove_engine::offer::Offer;
 use machinecove_engine::plan::{Change, Launch, Plan, Status};
 use machinecove_engine::saves::restore::{GivenUp, Settled};
 use machinecove_engine::saves::store::Backup;
@@ -111,8 +113,24 @@ pub struct Entry {
     pub state: State,
     /// Will be in Steam after the next apply.
     pub ticked: bool,
-    /// `None` for shortcuts that are not MachineCove's business.
+    /// `None` for installers, and for shortcuts that are not MachineCove's business.
     pub game: Option<Game>,
+    /// Set for an installer from GOG.
+    pub offer: Option<Box<Offer>>,
+    /// What the user has to decide about how it was installed.
+    pub install: Option<Unsettled>,
+}
+
+impl Entry {
+    /// Whether its tile is shown as something that is not to be had: not yet, not any more, or not at all.
+    pub fn is_dim(&self) -> bool {
+        match self.state {
+            State::NotReady => true,
+            State::Installer => !matches!(self.offer.as_deref(), Some(Offer::Ready { .. })),
+            State::Waiting | State::Declined | State::Managed => !self.ticked,
+            State::Theirs => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +151,8 @@ pub struct Game {
 pub enum State {
     /// Could be added.
     Waiting,
+    /// Not a game, but one of GOG's installers.
+    Installer,
     /// Could be added, but the user or Steam said no before.
     Declined,
     NotReady,
@@ -143,7 +163,7 @@ pub enum State {
 
 impl State {
     pub fn is_above(self) -> bool {
-        matches!(self, Self::Waiting | Self::Declined | Self::NotReady)
+        matches!(self, Self::Waiting | Self::Installer | Self::Declined | Self::NotReady)
     }
 
     pub fn can_tick(self) -> bool {
@@ -158,6 +178,8 @@ pub struct View {
     pub entries: Vec<Entry>,
     pub users: Vec<(u32, String)>,
     pub user: u32,
+    /// Steam's name for the language it is used in, if that is known.
+    pub language: Option<String>,
     pub tools: Vec<Tool>,
     /// What the next apply does, in words.
     pub changes: Vec<String>,
@@ -181,8 +203,9 @@ pub struct View {
     /// The window knows these two: whether folders are being looked through, and whether a keyboard is in use.
     pub looking: bool,
     pub keyboard: bool,
-    /// So does it know these: what the pages about saves have found out, and what time it is.
+    /// So does it know these: what the pages about saves and installs have found out, and what time it is.
     pub saves: SavesView,
+    pub installers: InstallsView,
     pub now: jiff::Zoned,
 }
 
@@ -412,6 +435,7 @@ impl Core {
                 entries,
                 users,
                 user: cove.user,
+                language: cove.steam.language(),
                 changes: in_words(&plan.changes, &tools),
                 adds: plan.changes.iter().filter(|c| matches!(c, Change::Add { .. })).count(),
                 covers: cove.wanting(&plan).len(),
@@ -930,13 +954,14 @@ fn entries(
                 }
                 Status::InSteam(_) => (State::Managed, format!("Starts {file} with {tool}")),
                 Status::ByHand(_) => (State::Theirs, "You added this one to Steam yourself".into()),
-                Status::Installer(offer) => (State::NotReady, offer.to_string()),
+                Status::Installer(offer) => (State::Installer, offer.to_string()),
             };
+            let offer = if let Status::Installer(offer) = &g.status { Some(offer.clone()) } else { None };
             let look = settings.choices.get(&g.place).map(|c| c.look.clone()).unwrap_or_default();
-            let later = || match g.status {
-                // Nothing is looked up online for a game that is not even there.
-                Status::Installer(_) => Source::None,
-                _ => Source::Game { title: g.title.clone(), look: look.clone() },
+            // Nothing is looked up online for a game that is not even there.
+            let later = || match offer {
+                Some(_) => Source::None,
+                None => Source::Game { title: g.title.clone(), look: look.clone() },
             };
             Entry {
                 key: g.place.to_string_lossy().into_owned(),
@@ -945,7 +970,7 @@ fn entries(
                 source: id.and_then(in_steam).unwrap_or_else(later),
                 state,
                 ticked: g.included,
-                game: Some(Game {
+                game: offer.is_none().then(|| Game {
                     place: g.place.clone(),
                     exe: g.exe.clone(),
                     programs: g.programs.clone(),
@@ -955,6 +980,8 @@ fn entries(
                     app_id: None,
                     shared_by: Vec::new(),
                 }),
+                offer,
+                install: g.install.clone(),
             }
         })
         .collect();
@@ -966,6 +993,8 @@ fn entries(
         state: State::Theirs,
         ticked: true,
         game: None,
+        offer: None,
+        install: None,
     }));
     all.sort_by_key(|e| (e.state as u8, e.title.to_lowercase()));
     all
@@ -1039,6 +1068,7 @@ fn in_words(changes: &[Change], tools: &[Tool]) -> Vec<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use machinecove_engine::installs::read::Refusal;
     use machinecove_engine::plan::{Options, plan};
     use machinecove_testkit::setup::FakeSetup;
     use machinecove_testkit::{FakeExe, FakeSteam, RECENT_USER, write};
@@ -1058,8 +1088,15 @@ mod tests {
         let [entry] = &entries[..] else { panic!("{entries:#?}") };
         assert_eq!((entry.key.as_str(), entry.title.as_str()), (exe.to_str().unwrap(), "Dark Cave"));
         assert_eq!(entry.about, "Ready to install, version 1.0");
+        assert_eq!(entry.state, State::Installer);
         assert!(entry.state.is_above() && !entry.state.can_tick() && !entry.ticked);
         assert_eq!(entry.source, Source::None);
+        // It is no game, so nothing about one can be changed.
+        assert_eq!(entry.game, None);
+        assert!(matches!(entry.offer.as_deref(), Some(Offer::Ready { setup, .. }) if setup.exe == exe));
+        assert!(!entry.is_dim());
+        let refused = Offer::No(Refusal::RarParts);
+        assert!(Entry { offer: Some(Box::new(refused)), ..entry.clone() }.is_dim());
     }
 
     /// The only record of an install, for a game in `place` that lost a file.
@@ -1094,6 +1131,7 @@ mod tests {
             (above.about.as_str(), above.state, above.ticked),
             ("Installing was interrupted", State::NotReady, false)
         );
+        assert!(matches!(&above.install, Some(one) if matches!(one.what, Case::Interrupted { .. })));
         std::fs::write(fake.shortcuts(RECENT_USER), &added.shortcuts.after).unwrap();
         let below = tile(&added.library);
         assert_eq!(

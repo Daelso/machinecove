@@ -614,7 +614,8 @@ fn choices_are_kept_and_older_settings_still_load() {
     let choice = settings.choices.get_mut(std::path::Path::new("/g/Ox")).unwrap();
     assert_eq!((choice.title.as_deref(), &choice.look), (Some("Ox!"), &Look::default()));
     assert!(settings.lookups, "on unless turned off");
-    settings.lookups = false;
+    assert!(!settings.delete_installers, "off unless turned on");
+    (settings.lookups, settings.delete_installers) = (false, true);
     let choice = settings.choices.get_mut(std::path::Path::new("/g/Ox")).unwrap();
     choice.look = Look { store: Some(Match::App(8)), cover: Some(Pick::Picked("a.jpg".into())) };
     settings.save(&file).unwrap();

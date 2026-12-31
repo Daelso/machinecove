@@ -3,6 +3,8 @@
 mod covers;
 mod finder;
 mod grid;
+#[cfg_attr(not(test), expect(dead_code, reason = "the worker does not answer these pages yet"))]
+mod installs;
 mod intro;
 mod menu;
 mod pad;

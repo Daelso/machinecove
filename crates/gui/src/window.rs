@@ -3,6 +3,7 @@
 use crate::covers::{Loader, Picture, Request, Source, Target};
 use crate::finder::{Find, Finder, Found};
 use crate::grid::{Grid, Step};
+use crate::installs::{self, Do as InstallsDo, Pick};
 use crate::intro::{self, Stop};
 use crate::menu::{self, Act, Page, Sheet};
 use crate::pad::Action;
@@ -163,13 +164,13 @@ impl Window {
             }
             Action::Choose => match self.lit().cloned() {
                 Some(entry) if entry.state.can_tick() => self.toggle(&entry),
-                Some(entry) => self.open(Page::Game(entry.key)),
+                Some(entry) => self.open(installs::page_of(&entry)),
                 None => self.open(Page::Browse(None)),
             },
             Action::Options => {
                 if let Some(entry) = self.lit() {
-                    let key = entry.key.clone();
-                    self.open(Page::Game(key));
+                    let page = installs::page_of(entry);
+                    self.open(page);
                 }
             }
             Action::Add => {
@@ -239,6 +240,7 @@ impl Window {
             self.save_introduced();
         }
         self.view.saves.refresh(&page);
+        self.view.installers.refresh(&page);
         self.pages.push((page, 0));
         self.show_sheet();
     }
@@ -336,6 +338,14 @@ impl Window {
                 self.pages.truncate(at);
                 self.ask_about_saves(SavesAsk::Measure(key, place));
             }
+            Act::Installs(InstallsDo::Pick(installer, pick)) => {
+                // The switch is on the page itself. The others have one of their own.
+                let pages = if matches!(pick, Pick::Delete(_)) { 0 } else { 1 };
+                self.view.installers.pick(&installer, pick);
+                self.back(pages);
+            }
+            // The worker does not know these yet.
+            Act::Installs(InstallsDo::Ask(_)) => {}
             Act::EndIntro => {
                 self.save_introduced();
                 self.pages.clear();
@@ -684,7 +694,7 @@ impl Window {
             while let Some((page, at)) = self.pages.last_mut() {
                 if let Some(sheet) = menu::sheet(page, &self.view) {
                     *at = (*at).min(sheet.rows.len().saturating_sub(1));
-                    if matches!(page, Page::Saves(_)) && self.shown.as_ref() == Some(page) {
+                    if matches!(page, Page::Saves(_) | Page::Installs(_)) && self.shown.as_ref() == Some(page) {
                         *at = saves::lamp(&self.sheet, *at, &sheet);
                     }
                     self.shown = Some(page.clone());
@@ -836,6 +846,8 @@ impl Window {
         // This window is where choices are made, and there may be newer ones by now.
         view.settings = self.view.settings.clone();
         view.saves = std::mem::take(&mut self.view.saves);
+        view.installers = std::mem::take(&mut self.view.installers);
+        view.installers.look_again();
         let first = !std::mem::replace(&mut self.ready, true);
         self.behind = false;
         let lit = self.lit().map(|e| e.key.clone());
@@ -935,8 +947,7 @@ impl Window {
             (tile.x, tile.y) = self.grid.position(place);
             tile.can_tick = entry.state.can_tick();
             tile.ticked = entry.ticked;
-            tile.dim =
-                (tile.can_tick || entry.state == State::Managed) && !entry.ticked || entry.state == State::NotReady;
+            tile.dim = entry.is_dim();
             tile.near = self.grid.is_near(place, self.scroll);
             if tile.near && self.asked.insert(entry.key.clone()) {
                 let (target, wanted) = (Target::Game(entry.key.clone()), Arc::new(AtomicBool::new(true)));
@@ -958,18 +969,16 @@ impl Window {
     }
 
     fn words(&self, app: &App) {
-        let waiting = self.entries.iter().filter(|e| e.state == State::Waiting).count();
-        let unready = self.entries.iter().filter(|e| e.state == State::NotReady).count();
+        let count = |state| self.entries.iter().filter(|e| e.state == state).count();
         let no_folders = self.ready && self.view.settings.folders.is_empty();
-        let headline = match waiting {
-            _ if self.looking || !self.ready => "Looking through your folders".to_string(),
-            _ if no_folders => "Welcome to MachineCove".into(),
-            _ if self.view.trouble.is_some() => "Steam is not ready".into(),
-            0 if unready == 1 => "1 game is not ready yet".into(),
-            0 if unready > 1 => format!("{unready} games are not ready yet"),
-            0 => "All games added".into(),
-            1 => "1 new game".into(),
-            n => format!("{n} new games"),
+        let headline = if self.looking || !self.ready {
+            "Looking through your folders".to_string()
+        } else if no_folders {
+            "Welcome to MachineCove".into()
+        } else if self.view.trouble.is_some() {
+            "Steam is not ready".into()
+        } else {
+            counted_in_words(count(State::Waiting), count(State::Installer), count(State::NotReady))
         };
         app.set_headline(headline.into());
         app.set_empty_above(self.ready && !self.looking && self.above() == 0);
@@ -991,11 +1000,13 @@ impl Window {
             match lit {
                 Some(e) if e.state.can_tick() && e.ticked => "Leave out",
                 Some(e) if e.state.can_tick() => "Include",
+                Some(e) if e.state == State::Installer => "Open",
                 _ => "",
             }
             .into(),
         );
-        app.set_has_options(lit.is_some());
+        // An installer has only the one page.
+        app.set_has_options(lit.is_some_and(|e| e.state != State::Installer));
     }
 
     pub fn show_cover(&mut self, request: &Request, picture: Option<Picture>) {
@@ -1037,6 +1048,18 @@ fn colour(c: u32) -> Color {
     Color::from_argb_encoded(0xff00_0000 | c)
 }
 
+/// The headline: what there is above the waterline.
+fn counted_in_words(new: usize, installers: usize, unready: usize) -> String {
+    match (new, installers, unready) {
+        (0, 0, 0) => "All games added".into(),
+        (0, 0, 1) => "1 game is not ready yet".into(),
+        (0, 0, n) => format!("{n} games are not ready yet"),
+        (0, n, _) => saves::count(n, "installer"),
+        (n, 0, _) => saves::count(n, "new game"),
+        (n, m, _) => format!("{}, {}", saves::count(n, "new game"), saves::count(m, "installer")),
+    }
+}
+
 /// The words on the big button. Ticks count at once, before the worker has caught up.
 fn go(view: &View, entries: &[Entry]) -> String {
     let adds = entries.iter().filter(|e| e.state.can_tick() && e.ticked).count();
@@ -1074,4 +1097,25 @@ fn lettering(title: &str) -> f32 {
     let by_word = 142.0 / longest;
     let by_area = (142.0 * 170.0 / (wide(title) * 1.35)).sqrt();
     by_word.min(by_area).clamp(17.0, 42.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_headline_counts_installers_as_what_they_are() {
+        for (counted, words) in [
+            ((0, 0, 0), "All games added"),
+            ((1, 0, 3), "1 new game"),
+            ((2, 0, 0), "2 new games"),
+            ((0, 1, 0), "1 installer"),
+            ((0, 2, 1), "2 installers"),
+            ((3, 1, 0), "3 new games, 1 installer"),
+            ((0, 0, 1), "1 game is not ready yet"),
+            ((0, 0, 2), "2 games are not ready yet"),
+        ] {
+            assert_eq!(counted_in_words(counted.0, counted.1, counted.2), words);
+        }
+    }
 }

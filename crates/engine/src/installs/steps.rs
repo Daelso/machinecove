@@ -43,7 +43,7 @@ pub struct Installs<'a> {
 }
 
 /// What to install, and where.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Order {
     /// The game first, then its DLC.
     pub setups: Vec<Setup>,

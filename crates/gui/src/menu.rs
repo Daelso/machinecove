@@ -1,5 +1,6 @@
 //! The pages of the side panel: what each one lists, and what choosing a row does. No drawing here.
 
+use crate::installs::{self, InstallsPage};
 use crate::intro::{self, Stop};
 use crate::saves::{self, SavesPage};
 use crate::session::{Entry, Game, State, View, name, start_of, tool_name};
@@ -47,6 +48,8 @@ pub enum Page {
     Key,
     /// Save backups.
     Saves(SavesPage),
+    /// GOG's installers, and what became of installing them.
+    Installs(InstallsPage),
     Note {
         title: String,
         text: String,
@@ -74,6 +77,7 @@ pub enum Act {
     TakeKey,
     ForgetKey,
     Saves(saves::Do),
+    Installs(installs::Do),
     /// Close the introduction, and do not open it by itself again.
     EndIntro,
     Quit,
@@ -115,7 +119,8 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
         Page::Main => main_menu(view),
         Page::Intro(stop) => intro::sheet(*stop, view),
         Page::NoSteam => no_steam(view)?,
-        Page::Game(key) => game(find(key)?, view),
+        // A program that was still arriving may turn out to be an installer, which has a page of its own.
+        Page::Game(key) => game(find(key).filter(|e| e.state != State::Installer)?, view),
         Page::Rename(key) => rename(find(key)?, settings),
         Page::Program(key) => program(find(key)?, settings),
         Page::Launch(key) => launch(find(key)?, settings)?,
@@ -156,6 +161,7 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
         },
         Page::Key => key_page(view),
         Page::Saves(page) => saves::sheet(page, view)?,
+        Page::Installs(page) => installs::sheet(page, view)?,
         Page::Note { title, text } => {
             Sheet { title: title.clone(), text: text.clone(), rows: vec![Row::new("OK", "", Act::Back)] }
         }
@@ -241,6 +247,10 @@ fn main_menu(view: &View) -> Sheet {
             save(&view.settings, 0, |s| s.remove_missing = !on),
         ));
     }
+    let on = view.settings.delete_installers;
+    let act = save(&view.settings, 0, |s| s.delete_installers = !on);
+    let detail = if on { "Only once the game is complete" } else { "Off. They stay where they are" };
+    rows.push(Row::choice("Delete installers after installing", detail, on, act));
     let on = view.settings.lookups;
     let detail = match (on, view.has_key) {
         (true, true) => "Titles go to Steam and SteamGridDB",
@@ -250,6 +260,7 @@ fn main_menu(view: &View) -> Sheet {
     rows.push(Row::choice("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
     let key = if view.has_key { "In use" } else { "For more pictures" };
     rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
+    rows.extend(installs::menu_rows(view));
     rows.extend(saves::menu_rows(view));
     if !view.undo.is_empty() {
         rows.push(Row::new("Take back the last change", listed(&view.undo), Act::Open(Page::Undo)));
@@ -276,6 +287,7 @@ fn game(entry: &Entry, view: &View) -> Sheet {
     };
     let key = || entry.key.clone();
     let include = |yes| Act::Save(Box::new(choose(&view.settings, &game.place, |c| c.include = Some(yes))), 1);
+    sheet.rows.extend(installs::row(entry));
     if entry.state == State::NotReady {
         sheet.rows.push(Row::new("Look again", "", Act::Scan));
         return sheet;
@@ -582,7 +594,17 @@ mod tests {
             shared_by: vec![],
         };
         let (key, title) = ("/games/Ox".to_string(), "Ox".to_string());
-        Entry { key, title, about: String::new(), source: Source::None, state, ticked, game: Some(game) }
+        Entry {
+            key,
+            title,
+            about: String::new(),
+            source: Source::None,
+            state,
+            ticked,
+            game: Some(game),
+            offer: None,
+            install: None,
+        }
     }
 
     fn view(entry: Entry) -> View {
@@ -641,6 +663,7 @@ mod tests {
             }
         }
         assert_eq!(sheet(&Page::Game("gone".into()), &view(entry(State::Waiting, true))), None);
+        assert_eq!(sheet(&Page::Game(key), &view(entry(State::Installer, false))), None);
         assert_eq!(sheet(&Page::Proton(Some("gone".into())), &view(entry(State::Waiting, true))), None);
     }
 
@@ -724,6 +747,20 @@ mod tests {
             let row = s.rows.iter().find(|r| r.label == "Look for pictures online").unwrap();
             let (settings, back) = saved(row);
             assert_eq!((row.chosen, settings.lookups, back), (Some(on), !on, 0));
+            v.settings = settings.clone();
+        }
+    }
+
+    #[test]
+    fn deleting_installers_is_off_until_it_is_turned_on() {
+        let mut v = view(entry(State::Managed, true));
+        for on in [false, true, false] {
+            let s = sheet(&Page::Main, &v).unwrap();
+            let row = s.rows.iter().find(|r| r.label == "Delete installers after installing").unwrap();
+            let detail = if on { "Only once the game is complete" } else { "Off. They stay where they are" };
+            assert_eq!((row.chosen, row.detail.as_str()), (Some(on), detail));
+            let (settings, back) = saved(row);
+            assert_eq!((settings.delete_installers, back), (!on, 0));
             v.settings = settings.clone();
         }
     }
