@@ -103,7 +103,7 @@ struct Line<'a> {
 
 impl<'a> Line<'a> {
     fn read(line: &'a str) -> Option<Self> {
-        let words = split(line)?;
+        let words = split(line.trim())?;
         let command = words.iter().position(|w| unquoted(w) == COMMAND);
         // Inside other text, such as a script, nobody can say what belongs where.
         let unclear = words.iter().enumerate().any(|(at, w)| w.contains(COMMAND) && Some(at) != command);
@@ -128,7 +128,7 @@ impl<'a> Line<'a> {
     }
 }
 
-/// `None` if a quote is not closed.
+/// `None` if a quote is not closed, or if the line runs more than one program: a word could then reach the wrong one.
 fn split(line: &str) -> Option<Vec<&str>> {
     let (mut words, mut start, mut quote, mut escaped) = (Vec::new(), None, None, false);
     for (at, c) in line.char_indices() {
@@ -136,7 +136,12 @@ fn split(line: &str) -> Option<Vec<&str>> {
             words.extend(start.take().and_then(|from: usize| line.get(from..at)));
             continue;
         }
+        let is_first = start.is_none();
         start.get_or_insert(at);
+        let is_plain = quote.is_none() && !escaped;
+        if is_plain && (matches!(c, '|' | '&' | ';' | '<' | '>' | '(' | ')' | '`') || c == '#' && is_first) {
+            return None;
+        }
         if escaped {
             escaped = false;
         } else if c == '\\' && quote != Some('\'') {

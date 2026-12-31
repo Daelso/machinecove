@@ -68,7 +68,18 @@ fn words_only_count_where_they_work() {
 
 #[test]
 fn a_line_that_is_not_understood_is_left_to_the_user() {
-    for line in ["-name \"Ox", "it's", "bash -c 'cd /x; %command%'", "%command% %command%", "ends \\"] {
+    for line in [
+        "-name \"Ox",
+        "it's",
+        "bash -c 'cd /x; %command%'",
+        "%command% %command%",
+        "ends \\",
+        "\\ ",
+        "%command% | tee log",
+        "cd /x && %command%",
+        "%command% # note",
+        "-a >log",
+    ] {
         assert!(Switch::ALL.iter().all(|s| s.stand(line).is_none() && s.turned(line).is_none()), "{line}");
     }
 }
