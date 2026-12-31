@@ -2,6 +2,7 @@
 //! hears [`News`].
 
 use crate::covers::Source;
+use crate::saves::{self, General, SavesAsk, SavesNews, SavesView};
 use machinecove_core::detect::Verdict;
 use machinecove_core::shortcuts::{Field, Shortcuts};
 use machinecove_engine::album::Album;
@@ -14,15 +15,21 @@ use machinecove_engine::here;
 use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, Launch, Plan, Status};
+use machinecove_engine::saves::restore::Settled;
+use machinecove_engine::saves::store::{Backup, free_space, size_in_words};
+use machinecove_engine::saves::{Saves, Step, Subject, Trouble as SavesTrouble, Watch};
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
 use machinecove_engine::settings::Settings;
 use machinecove_engine::steam::{Steam, Tool};
 use machinecove_engine::web::{Download, Lookups, Trouble, Web};
 use machinecove_engine::{Error, Result};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// While a game is still being copied, its folder is looked at this often.
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
@@ -44,6 +51,7 @@ pub enum Ask {
     /// Take in the key from the user's text file.
     TakeKey,
     ForgetKey,
+    Saves(SavesAsk),
 }
 
 /// What the user picked for a game.
@@ -65,6 +73,12 @@ pub enum News {
     Looking(bool),
     /// Something the user has to wait for, or nothing.
     Busy(Option<String>),
+    /// How far the work on saves is, and whether it can still be cancelled.
+    Step {
+        text: String,
+        can_stop: bool,
+    },
+    Saves(Box<SavesNews>),
     Note {
         title: String,
         text: String,
@@ -106,6 +120,10 @@ pub struct Game {
     pub tool: String,
     pub launch: Launch,
     pub look: Look,
+    /// Its number in Steam, which its saves are filed under. `None` if MachineCove never added it.
+    pub app_id: Option<u32>,
+    /// The accounts it was added for. All of them have the same saves.
+    pub shared_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,11 +178,16 @@ pub struct View {
     /// The window knows these two: whether folders are being looked through, and whether a keyboard is in use.
     pub looking: bool,
     pub keyboard: bool,
+    /// So does it know these: what the pages about saves have found out, and what time it is.
+    pub saves: SavesView,
+    pub now: jiff::Zoned,
 }
 
 pub struct Session {
     send: Sender<Ask>,
     lookups: Lookups,
+    /// The user wants the work on saves to stop.
+    stop: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -174,6 +197,7 @@ impl Session {
         let data = here::data_folder()?;
         let settings = Settings::load(&here::settings_file(&data))?;
         let (lookups, found) = (Lookups::new(settings.lookups), settings.clone());
+        let stop = Arc::new(AtomicBool::new(false));
         let mut core = Core {
             settings,
             album: Album::new(&data, &here::cache_folder()?, &lookups),
@@ -182,12 +206,15 @@ impl Session {
             data,
             steam: None,
             scans: Vec::new(),
+            stop: stop.clone(),
         };
         std::thread::spawn(move || {
             if let Some(report) = errand::take_report(&core.data) {
                 let title = if report.worked { "Done" } else { "That did not work" };
                 news(News::Note { title: title.into(), text: report.text });
             }
+            // Before anything can be started or looked at: saves may be only half in place.
+            core.settle_quietly(&news);
             loop {
                 let ask = match receive.recv_timeout(LOOK_AGAIN) {
                     Ok(ask) => ask,
@@ -201,7 +228,7 @@ impl Session {
                 }
             }
         });
-        Ok((Self { send, lookups }, found))
+        Ok((Self { send, lookups, stop }, found))
     }
 
     /// The switch that all parts of the window share.
@@ -214,7 +241,51 @@ impl Session {
         if let Ask::Choose(settings) = &ask {
             self.lookups.turn(settings.lookups);
         }
+        if let Ask::Saves(ask) = &ask
+            && ask.busy().is_some()
+        {
+            self.stop.store(false, Ordering::Relaxed);
+        }
         let _ = self.send.send(ask);
+    }
+
+    /// Cancels the work on saves, if it has not gone too far for that.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Tells the window how far the work on saves is, and hears of Cancel.
+struct Teller<'a> {
+    news: &'a dyn Fn(News),
+    stop: &'a AtomicBool,
+    is_restore: bool,
+    told: Cell<Option<(Instant, std::mem::Discriminant<Step>)>>,
+    was_stopped: Cell<bool>,
+}
+
+impl Watch for Teller<'_> {
+    fn step(&self, step: Step) -> Result<()> {
+        if step.can_stop() && self.stop.load(Ordering::Relaxed) {
+            self.was_stopped.set(true);
+            return Err(Error::new("Cancelled"));
+        }
+        let kind = std::mem::discriminant(&step);
+        let is_worth_it = |(then, before): (Instant, _)| before != kind || then.elapsed() > Duration::from_millis(100);
+        if self.told.get().is_none_or(is_worth_it) {
+            self.told.set(Some((Instant::now(), kind)));
+            (self.news)(News::Step { text: saves::step_in_words(step, self.is_restore), can_stop: step.can_stop() });
+        }
+        Ok(())
+    }
+}
+
+/// For what is only looked up while a page is open.
+struct Silent;
+
+impl Watch for Silent {
+    fn step(&self, _: Step) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -226,6 +297,7 @@ struct Core {
     ring: Keyring,
     steam: Option<Steam>,
     scans: Vec<ScanResult>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Core {
@@ -253,6 +325,10 @@ impl Core {
                 self.ring.forget()?;
                 let text = "Covers you already picked stay.".into();
                 news(News::Key { has_key: false, title: "The key is gone".into(), text });
+                return Ok(());
+            }
+            Ask::Saves(ask) => {
+                self.look_after(ask, news);
                 return Ok(());
             }
             Ask::Keyboard => return here::open_in_steam("steam://open/keyboard"),
@@ -322,10 +398,13 @@ impl Core {
             let list = std::fs::read(cove.steam.shortcuts_path(cove.user)).unwrap_or_default();
             let program = here::program().map(|p| format!("\"{}\"", p.display())).unwrap_or_default();
             let shortcuts = Shortcuts::parse(&list).map(|s| s.list()).unwrap_or_default();
+            let users: Vec<(u32, String)> = cove.steam.users()?.into_iter().map(|u| (u.id, u.name)).collect();
+            let mut entries = entries(&plan, &shortcuts, cove.steam, &tools, &core.settings);
+            add_numbers(&mut entries, &Library::load(&cove.library())?, &users);
             Ok(View {
                 settings: core.settings.clone(),
-                entries: entries(&plan, &shortcuts, cove.steam, &tools, &core.settings),
-                users: cove.steam.users()?.into_iter().map(|u| (u.id, u.name)).collect(),
+                entries,
+                users,
                 user: cove.user,
                 changes: in_words(&plan.changes, &tools),
                 adds: plan.changes.iter().filter(|c| matches!(c, Change::Add { .. })).count(),
@@ -440,6 +519,224 @@ impl Core {
         news(News::Key { has_key: self.ring.key().is_some(), title: title.into(), text });
     }
 
+    fn with_saves<T>(&mut self, f: impl FnOnce(&Saves, &dyn Fn(u32) -> Option<Subject>) -> Result<T>) -> Result<T> {
+        let steam = self.steam()?;
+        let (account, control) = (self.user(&steam)?, LinuxSteam::new(&steam.root));
+        let library = Library::load(&cove::library(&self.data))?;
+        let find = |app_id| {
+            let game = library.games.iter().find(|g| g.app_id == app_id)?;
+            let choice = self.settings.choices.get(&game.place);
+            let title = choice.and_then(|c| c.title.as_ref()).or(game.title_edit.as_ref()).unwrap_or(&game.title);
+            let store = match choice.and_then(|c| c.look.store) {
+                Some(Match::App(id)) => Some(id),
+                _ => None,
+            };
+            Some(Subject { app_id, title: title.clone(), place: game.place.clone(), store, account })
+        };
+        let saves = Saves {
+            data: &self.data,
+            media: Path::new(crate::menu::MEDIA),
+            steam: &steam,
+            playing: &|app_id| control.playing(app_id),
+            free: &free_space,
+            now: SystemTime::now(),
+        };
+        f(&saves, &find)
+    }
+
+    /// The same for one game, by its key.
+    fn with_game<T>(&mut self, key: &str, f: impl FnOnce(&Saves, &Subject) -> Result<T>) -> Result<T> {
+        let library = Library::load(&cove::library(&self.data))?;
+        let app_id = library.games.iter().find(|g| g.place == Path::new(key)).map(|g| g.app_id);
+        self.with_saves(|saves, find| {
+            let game = app_id.and_then(find).ok_or_else(|| Error::new("This game is not in MachineCove's list."))?;
+            f(saves, &game)
+        })
+    }
+
+    fn general(&mut self) -> Result<General> {
+        let keys = Library::load(&cove::library(&self.data))?.games;
+        self.with_saves(|saves, _| {
+            let key = |id: u32| keys.iter().find(|g| g.app_id == id).map(|g| g.place.to_string_lossy().into_owned());
+            let spot = saves.spot()?;
+            Ok(General {
+                list: saves.list_state()?,
+                spot: spot.path().to_path_buf(),
+                is_own_spot: spot.is_own(),
+                is_there: spot.is_there(),
+                unfinished: saves
+                    .unfinished()?
+                    .into_iter()
+                    .map(|(id, title)| (key(id).unwrap_or_else(|| id.to_string()), title))
+                    .collect(),
+            })
+        })
+    }
+
+    /// Everything about saves. Answers in every case, because a page may be waiting for it.
+    fn look_after(&mut self, ask: SavesAsk, news: &dyn Fn(News)) {
+        let say = |what: SavesNews| news(News::Saves(Box::new(what)));
+        let words = |e: Error| e.to_string();
+        let stop = self.stop.clone();
+        let is_restore = matches!(ask, SavesAsk::Restore { .. } | SavesAsk::Settle);
+        let teller = Teller { news, stop: &stop, is_restore, told: Cell::default(), was_stopped: Cell::default() };
+        let is_lookup = ask.busy().is_none();
+        let again = ask.clone();
+        // The game it was about, the heading and the text.
+        let result: std::result::Result<(Option<String>, &str, String), SavesTrouble> = match ask {
+            SavesAsk::General => {
+                match self.general() {
+                    Ok(general) => say(SavesNews::General(general)),
+                    Err(e) => news(News::Note { title: "That did not work".into(), text: e.to_string() }),
+                }
+                return;
+            }
+            SavesAsk::Shelf(key) => {
+                let shelf = self.with_game(&key, |saves, game| saves.backups(game.app_id));
+                return say(SavesNews::Shelf(key, shelf.map_err(words)));
+            }
+            SavesAsk::Survey(key) => {
+                let survey = self.with_game(&key, |saves, game| saves.survey(game, &Silent));
+                return say(SavesNews::Survey(key, survey.map_err(words)));
+            }
+            SavesAsk::Folders(key, root, path) => {
+                let inside = self.with_game(&key, |saves, game| saves.folders(game, root, &path));
+                return say(SavesNews::Folders(key, root, path, inside.unwrap_or_default()));
+            }
+            SavesAsk::Compare(key, file) => {
+                let compared =
+                    self.with_game(&key, |saves, game| saves.compare(game, &pick(saves, game, &file)?, &Silent));
+                return say(SavesNews::Compared(key, file, compared.map_err(words)));
+            }
+            SavesAsk::Measure(key, place) => {
+                match self.with_game(&key, |saves, game| saves.measure(game, &place, &teller)) {
+                    Ok(found) => return say(SavesNews::Measured(key, found)),
+                    Err(e) => Err(e.into()),
+                }
+            }
+            SavesAsk::BackUp { key, places, here } => self
+                .with_game(&key, |saves, game| Ok(saves.back_up(game, &places, here, &teller)))
+                .map_err(SavesTrouble::from)
+                .flatten()
+                .map(|backup| {
+                    let (files, bytes) = backup.details.as_ref().map_or((0, 0), |d| (d.files.len(), d.bytes()));
+                    let size = size_in_words(bytes);
+                    let folder = backup.file.parent().unwrap_or(&backup.file).display();
+                    (
+                        Some(key),
+                        "Backed up",
+                        format!(
+                            "{}, {size}, read back and checked.\n\nIt is in {folder}.",
+                            saves::count(files, "file")
+                        ),
+                    )
+                }),
+            SavesAsk::Restore { key, file, agreed, here } => self
+                .with_game(&key, |saves, game| {
+                    let backup = pick(saves, game, &file)?;
+                    Ok(saves.restore(game, &backup, &agreed, here, &teller))
+                })
+                .map_err(SavesTrouble::from)
+                .flatten()
+                .map(|done| {
+                    let mut text = String::from("The saves from the backup are in place.");
+                    if done.safety.is_some() {
+                        text += " What was there before is kept as a save backup.";
+                    }
+                    if done.found.is_some() {
+                        text += "\n\nThe game wrote to its saves at the last moment. That is kept as another backup.";
+                    }
+                    if !done.is_clean {
+                        text += "\n\nA little is left to clear up. MachineCove does that when it opens the next time.";
+                    }
+                    (Some(key), "Restored", text)
+                }),
+            SavesAsk::Keep(key, file) => self
+                .with_game(&key, |saves, game| saves.keep(game.app_id, &pick(saves, game, &file)?))
+                .map(|_| {
+                    (Some(key), "Kept", "It is one of your own backups now, and stays until you delete it.".into())
+                })
+                .map_err(Into::into),
+            SavesAsk::Delete(key, file) => self
+                .with_game(&key, |saves, game| saves.delete(game.app_id, &pick(saves, game, &file)?))
+                .map(|()| (Some(key), "Deleted", "The save backup is gone.".into()))
+                .map_err(Into::into),
+            SavesAsk::Settle => self.settle(&teller).map(|text| (None, "Done", text.join("\n"))).map_err(Into::into),
+            SavesAsk::FetchList => self
+                .with_saves(|saves, _| saves.fetch_list(&machinecove_engine::saves::list::web()))
+                .map(|()| (None, "", String::new()))
+                .map_err(Into::into),
+            SavesAsk::DeclineList => {
+                self.with_saves(|s, _| s.decline_list()).map(|()| (None, "", String::new())).map_err(Into::into)
+            }
+            SavesAsk::ForgetList => {
+                self.with_saves(|s, _| s.forget_list()).map(|()| (None, "", String::new())).map_err(Into::into)
+            }
+            SavesAsk::ChooseSpot(folder) => self
+                .with_saves(|saves, _| saves.choose_spot(&folder))
+                .map(|()| (None, "", String::new()))
+                .map_err(Into::into),
+            SavesAsk::OwnSpot => {
+                self.with_saves(|s, _| s.use_own_spot()).map(|()| (None, "", String::new())).map_err(Into::into)
+            }
+        };
+        debug_assert!(!is_lookup, "a page waits for an answer of another kind");
+        if let Ok(general) = self.general() {
+            say(SavesNews::General(general));
+        }
+        let (key, title, text, worked) = match result {
+            Ok((key, title, text)) => (key, title, text, true),
+            Err(_) if teller.was_stopped.get() => {
+                (None, "Cancelled", "Your saves and backups are as they were.".into(), false)
+            }
+            Err(SavesTrouble::DriveMissing(path)) => return say(SavesNews::DriveMissing(path, here_this_once(again))),
+            Err(SavesTrouble::Other(e)) => (None, "That did not work", e.to_string(), false),
+        };
+        say(SavesNews::Done { key, title: title.into(), text, worked });
+    }
+
+    /// Finishes interrupted restores, and says what came of each.
+    fn settle(&mut self, watch: &dyn Watch) -> Result<Vec<String>> {
+        let all = self.with_saves(|saves, find| saves.settle_all(find, watch))?;
+        Ok(all
+            .into_iter()
+            .map(|(title, settled)| {
+                let title = if title.is_empty() { "a game".to_string() } else { title };
+                match settled {
+                    Ok(Settled::Nothing | Settled::Finished { found: None }) => {
+                        format!("The restore of {title} is cleared up.")
+                    }
+                    Ok(Settled::PutBack { found }) => {
+                        let more = found.map_or("", |_| " What turned up there meanwhile is kept as a save backup.");
+                        format!("The restore of {title} was interrupted. The saves from before it are back in place.{more}")
+                    }
+                    Ok(Settled::Finished { found: Some(_) }) => format!(
+                        "The restore of {title} is cleared up. What the game wrote at the last moment is kept as a save backup."
+                    ),
+                    Ok(Settled::Waiting(why)) => format!("The restore of {title} is not finished yet. {why}"),
+                    Err(e) => format!("The restore of {title} could not be finished yet. {e}"),
+                }
+            })
+            .collect())
+    }
+
+    /// The same when MachineCove opens. Says nothing if there was nothing to do.
+    fn settle_quietly(&mut self, news: &dyn Fn(News)) {
+        let is_open = std::fs::read_dir(self.data.join("restores")).is_ok_and(|mut all| all.next().is_some());
+        if !is_open {
+            return;
+        }
+        // Nobody can cancel this: it puts saves back.
+        let never = AtomicBool::new(false);
+        let teller =
+            Teller { news, stop: &never, is_restore: true, told: Cell::default(), was_stopped: Cell::default() };
+        let text = self.settle(&teller).unwrap_or_else(|e| vec![e.to_string()]);
+        news(News::Busy(None));
+        if !text.is_empty() {
+            news(News::Note { title: "An unfinished restore".into(), text: text.join("\n") });
+        }
+    }
+
     fn run(&mut self, errand: &Errand, news: &dyn Fn(News)) -> Result<()> {
         let say = |text: &str| news(News::Busy(Some(text.into())));
         let (gaming, pictures) = self.with_cove(|core, cove| {
@@ -482,6 +779,20 @@ impl Core {
         news(News::View(Box::new(self.view()?)));
         news(News::Note { title: "Done".into(), text });
         Ok(())
+    }
+}
+
+/// The backup in this file, as it is now.
+fn pick(saves: &Saves, game: &Subject, file: &Path) -> Result<Backup> {
+    let all = saves.backups(game.app_id)?.all;
+    all.into_iter().find(|b| b.file == file).ok_or_else(|| Error::at(file, "this backup is not there any more"))
+}
+
+fn here_this_once(ask: SavesAsk) -> SavesAsk {
+    match ask {
+        SavesAsk::BackUp { key, places, .. } => SavesAsk::BackUp { key, places, here: true },
+        SavesAsk::Restore { key, file, agreed, .. } => SavesAsk::Restore { key, file, agreed, here: true },
+        other => other,
     }
 }
 
@@ -561,6 +872,8 @@ fn entries(
                     tool: g.tool.clone(),
                     launch: g.launch.clone(),
                     look,
+                    app_id: None,
+                    shared_by: Vec::new(),
                 }),
             }
         })
@@ -576,6 +889,17 @@ fn entries(
     }));
     all.sort_by_key(|e| (e.state as u8, e.title.to_lowercase()));
     all
+}
+
+/// Adds what MachineCove's own list knows about the games.
+fn add_numbers(entries: &mut [Entry], library: &Library, users: &[(u32, String)]) {
+    for entry in entries.iter_mut().filter(|e| e.state != State::Theirs) {
+        let Some(game) = &mut entry.game else { continue };
+        let Some(known) = library.games.iter().find(|g| g.place == game.place) else { continue };
+        game.app_id = Some(known.app_id);
+        let name = |id: &u32| users.iter().find(|(user, _)| user == id).map(|(_, name)| name.clone());
+        game.shared_by = known.written.keys().filter_map(name).collect();
+    }
 }
 
 pub fn name(path: &Path) -> String {

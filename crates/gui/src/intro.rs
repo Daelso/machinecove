@@ -183,6 +183,8 @@ mod tests {
             tool: String::new(),
             launch: Launch::default(),
             look: Look::default(),
+            app_id: None,
+            shared_by: vec![],
         };
         Entry { key, title, about: String::new(), source: Source::None, state, ticked: true, game: Some(game) }
     }

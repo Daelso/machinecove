@@ -7,6 +7,7 @@ mod intro;
 mod menu;
 mod pad;
 mod picker;
+mod saves;
 mod session;
 mod window;
 

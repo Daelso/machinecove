@@ -82,6 +82,7 @@ export component App inherits Window {
     in property <string> about;
     in property <bool> sheet-open;
     in property <bool> busy;
+    in property <bool> can-stop;
     in property <string> sheet-title;
     in property <string> sheet-text;
     in property <string> sheet-step;
@@ -377,6 +378,7 @@ export component App inherits Window {
         typing-help: root.typing-help;
         typing-does: root.typing-does;
         busy: root.busy;
+        can-stop: root.can-stop;
         chosen(i) => { root.row-chosen(i); }
         pointed(i) => { root.row-pointed(i); }
         typed(text) => { root.typed(text); }
