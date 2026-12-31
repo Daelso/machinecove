@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod setup;
+
 pub const GUI: u16 = 2;
 pub const CONSOLE: u16 = 3;
 
@@ -15,11 +17,13 @@ pub struct FakeExe {
     pub strings: Vec<(String, String)>,
     /// The width of each icon, with 0 for 256, how many bits its pixels have, and its contents.
     pub icons: Vec<(u8, u16, Vec<u8>)>,
+    /// Plain data in the program: its number and contents.
+    pub data: Vec<(u32, Vec<u8>)>,
 }
 
 impl FakeExe {
     pub fn gui() -> Self {
-        Self { subsystem: GUI, dll: false, strings: Vec::new(), icons: Vec::new() }
+        Self { subsystem: GUI, dll: false, strings: Vec::new(), icons: Vec::new(), data: Vec::new() }
     }
 
     pub fn console() -> Self {
@@ -37,6 +41,11 @@ impl FakeExe {
 
     pub fn icon(mut self, width: u8, bits: u16, contents: &[u8]) -> Self {
         self.icons.push((width, bits, contents.to_vec()));
+        self
+    }
+
+    pub fn data(mut self, number: u32, contents: &[u8]) -> Self {
+        self.data.push((number, contents.to_vec()));
         self
     }
 
@@ -75,6 +84,7 @@ impl FakeExe {
     fn resources(&self) -> Vec<(u32, u32, Vec<u8>)> {
         let mut all: Vec<(u32, u32, Vec<u8>)> =
             (1..).zip(&self.icons).map(|(id, (_, _, contents))| (3, id, contents.clone())).collect();
+        all.extend(self.data.iter().map(|(number, contents)| (10, *number, contents.clone())));
         if !self.icons.is_empty() {
             let mut group = vec![0, 0, 1, 0, self.icons.len() as u8, 0];
             for (id, (width, bits, contents)) in (1u16..).zip(&self.icons) {

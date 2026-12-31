@@ -3148,11 +3148,13 @@ version = "0.6.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
+ "flate2",
  "image",
  "inno",
  "jiff",
  "machinecove-core",
  "machinecove-testkit",
+ "md-5",
  "minisign",
  "minisign-verify",
  "rustix 1.1.7",
@@ -3196,8 +3198,13 @@ dependencies = [
 name = "machinecove-testkit"
 version = "0.6.0"
 dependencies = [
+ "crc32fast",
+ "flate2",
  "image",
+ "lzma-rust2",
+ "md-5",
  "serde_json",
+ "sha1 0.11.0",
 ]
 
 [[package]]
