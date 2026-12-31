@@ -235,8 +235,8 @@ fn main_menu(view: &View) -> Sheet {
     }
     let on = view.settings.lookups;
     let detail = match (on, view.has_key) {
-        (true, true) => "Sends game titles to Steam's store and SteamGridDB",
-        (true, false) => "Sends game titles to Steam's store",
+        (true, true) => "Titles go to Steam and SteamGridDB",
+        (true, false) => "Titles go to Steam's store",
         (false, _) => "Off. New games get painted ones",
     };
     rows.push(Row::choice("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
