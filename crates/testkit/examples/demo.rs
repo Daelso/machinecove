@@ -1,9 +1,12 @@
 //! Builds a folder of fake games and a fake Steam folder to try MachineCove on.
 //!
 //! cargo run -p machinecove-testkit --example demo -- <new folder> [number of extra games]
+//!
+//! For a minute, all of it counts as still being copied, because it is new.
 
+use machinecove_testkit::setup::FakeSetup;
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
@@ -31,6 +34,7 @@ fn main() -> std::io::Result<()> {
     write(games.join("Star Harbour/world.pak.filepart"), "half")?;
     exe("Dolphin-x64/Dolphin.exe", FakeExe::gui())?;
     exe("SomethingRecompiled/SomethingRecompiled.exe", FakeExe::gui())?;
+    installers(&games)?;
     for i in 0..extra {
         let name = format!("Extra Game {i:04}");
         exe(&format!("{name}/play.exe"), FakeExe::gui().product(&name))?;
@@ -41,4 +45,46 @@ fn main() -> std::io::Result<()> {
     FakeSteam::create(&dir.join("Steam"))?;
     println!("{}", dir.display());
     Ok(())
+}
+
+/// Installers as GOG makes them, with nothing real in them: one that can be installed with two DLC, one whose game may
+/// not start, one of another maker, and one with a part that was not copied.
+fn installers(games: &Path) -> std::io::Result<()> {
+    let game = |id: &str, name: &str| {
+        FakeSetup::gog(id, name).file("play.exe", &FakeExe::gui().product(name).build()).in_slices(4_000_000)
+    };
+    let addon = |id: &str, name: &str, file: &str, size: usize| {
+        FakeSetup::gog(id, name).version("1.2").addon_of("7001").file(file, &noise(size))
+    };
+    let lighthouse = games.join("Copper Lighthouse installers");
+    game("7001", "Copper Lighthouse")
+        .version("1.2")
+        .file("data/island.pak", &noise(3_000_000))
+        .write(&lighthouse, "setup_copper_lighthouse_1.2")?;
+    addon("7002", "Copper Lighthouse: The Flooded Cellar", "data/cellar.pak", 800_000)
+        .write(&lighthouse, "setup_copper_lighthouse_the_flooded_cellar_1.2")?;
+    addon("7003", "Copper Lighthouse - Songs of the Keeper", "music/songs.pak", 500_000)
+        .write(&lighthouse, "setup_copper_lighthouse_songs_of_the_keeper_1.2")?;
+
+    game("7010", "Seventeen Kettles")
+        .file("data/kettles.pak", &noise(1_000_000))
+        .dependency("__redist/PhysX/physx.exe", b"nothing")
+        .write(games, "setup_seventeen_kettles_1.0")?;
+    game("7020", "Paper Submarine").publisher("Paper Boats").write(&games.join("Paper Submarine"), "setup")?;
+    let mut parade = game("7030", "Walrus Parade").file("data/walrus.pak", &noise(5_000_000)).build();
+    parade.slices.pop();
+    parade.write(games, "setup_walrus_parade_1.0")?;
+    Ok(())
+}
+
+/// Bytes that hardly get smaller when they are packed, so that the installers have sizes one can believe.
+fn noise(size: usize) -> Vec<u8> {
+    let mut last = 1u32;
+    let next = |_| {
+        last ^= last << 13;
+        last ^= last >> 17;
+        last ^= last << 5;
+        last as u8
+    };
+    (0..size).map(next).collect()
 }
