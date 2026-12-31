@@ -220,5 +220,6 @@ cargo test --workspace                       # uses pretend Steam folders, never
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). The Barlow fonts are under the SIL Open Font License. MachineCove is not connected to
-Valve, Steam or SteamGridDB.
+[GPL-3.0-or-later](LICENSE). The Barlow fonts are under the SIL Open Font License. `vendor/inno` is a changed copy of
+[inno](https://github.com/russellbanks/inno), under the MIT license or the Apache License 2.0. MachineCove is not
+connected to Valve, Steam or SteamGridDB.

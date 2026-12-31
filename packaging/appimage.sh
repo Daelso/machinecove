@@ -20,6 +20,8 @@ install -Dm755 "$program" "$dir/files/usr/bin/machinecove"
 install -Dm644 crates/engine/art/icon.png "$dir/files/$id.png"
 install -Dm644 "packaging/$id.desktop" "$dir/files/$id.desktop"
 install -Dm644 "packaging/$id.metainfo.xml" "$dir/files/usr/share/metainfo/$id.appdata.xml"
+install -Dm644 LICENSE "$dir/files/usr/share/licenses/$id/LICENSE"
+install -Dm644 -t "$dir/files/usr/share/licenses/$id/inno" vendor/inno/LICENSE-*.md
 ln -s usr/bin/machinecove "$dir/files/AppRun"
 ln -s "$id.png" "$dir/files/.DirIcon"
 mksquashfs "$dir/files" "$dir/packed" -root-owned -noappend -quiet -no-progress -comp zstd -b 128K

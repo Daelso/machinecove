@@ -20,6 +20,7 @@ install -Dm644 "$here/../../crates/engine/art/icon.png" "$app/files/share/icons/
 install -Dm644 "$here/../$id.desktop" "$app/files/share/applications/$id.desktop"
 install -Dm644 "$here/../$id.metainfo.xml" "$app/files/share/metainfo/$id.metainfo.xml"
 install -Dm644 "$here/../../LICENSE" "$app/files/share/licenses/$id/LICENSE"
+install -Dm644 -t "$app/files/share/licenses/$id/inno" "$here"/../../vendor/inno/LICENSE-*.md
 appstreamcli validate --no-net "$here/../$id.metainfo.xml"
 appstreamcli compose --prefix=/ --origin=$id --components=$id --result-root="$app/files" \
     --data-dir="$app/files/share/app-info/xmls" --icons-dir="$app/files/share/app-info/icons/flatpak" "$app/files"
