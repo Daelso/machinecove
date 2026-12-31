@@ -12,6 +12,7 @@ use machinecove_engine::control::{LinuxSteam, Mode};
 use machinecove_engine::cove::{self, Cove, Dressed};
 use machinecove_engine::errand::{self, Errand};
 use machinecove_engine::here;
+use machinecove_engine::installs::read::Memory;
 use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, Launch, Plan, Status};
@@ -207,6 +208,7 @@ impl Session {
             data,
             steam: None,
             scans: Vec::new(),
+            installers: Arc::default(),
             stop: stop.clone(),
         };
         std::thread::spawn(move || {
@@ -298,6 +300,8 @@ struct Core {
     ring: Keyring,
     steam: Option<Steam>,
     scans: Vec<ScanResult>,
+    /// Reading an installer takes a while, so each is only read once.
+    installers: Arc<Memory>,
     stop: Arc<AtomicBool>,
 }
 
@@ -305,7 +309,7 @@ impl Core {
     fn answer(&mut self, ask: Ask, news: &dyn Fn(News)) -> Result<()> {
         match ask {
             Ask::Scan => self.rescan(news)?,
-            Ask::LookAgain => self.scans = scan(&self.settings.folders, &ScanOptions::default()),
+            Ask::LookAgain => self.look(),
             Ask::Choose(settings) => {
                 let same_folders = settings.folders == self.settings.folders;
                 settings.save(&here::settings_file(&self.data))?;
@@ -340,9 +344,14 @@ impl Core {
 
     fn rescan(&mut self, news: &dyn Fn(News)) -> Result<()> {
         news(News::Looking(true));
-        self.scans = scan(&self.settings.folders, &ScanOptions::default());
+        self.look();
         news(News::Looking(false));
         Ok(())
+    }
+
+    fn look(&mut self) {
+        let options = ScanOptions { installers: self.installers.clone(), ..ScanOptions::usual(&self.data) };
+        self.scans = scan(&self.settings.folders, &options);
     }
 
     fn is_copying(&self) -> bool {
@@ -915,9 +924,14 @@ fn entries(
                 Status::InSteam(_) if !g.included => (State::Managed, "Will be taken out of Steam".into()),
                 Status::InSteam(_) => (State::Managed, format!("Starts {file} with {tool}")),
                 Status::ByHand(_) => (State::Theirs, "You added this one to Steam yourself".into()),
+                Status::Installer(offer) => (State::NotReady, offer.to_string()),
             };
             let look = settings.choices.get(&g.place).map(|c| c.look.clone()).unwrap_or_default();
-            let later = || Source::Game { title: g.title.clone(), look: look.clone() };
+            let later = || match g.status {
+                // Nothing is looked up online for a game that is not even there.
+                Status::Installer(_) => Source::None,
+                _ => Source::Game { title: g.title.clone(), look: look.clone() },
+            };
             Entry {
                 key: g.place.to_string_lossy().into_owned(),
                 title: g.title.clone(),
@@ -1013,4 +1027,32 @@ fn in_words(changes: &[Change], tools: &[Tool]) -> Vec<String> {
         n => lines.push(format!("Give {n} games an icon")),
     }
     lines
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use machinecove_engine::plan::{Options, plan};
+    use machinecove_testkit::setup::FakeSetup;
+    use machinecove_testkit::{FakeSteam, RECENT_USER};
+
+    #[test]
+    fn an_installer_is_a_tile_that_cannot_be_ticked_and_asks_nobody_for_a_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let games = dir.path().join("Games");
+        std::fs::create_dir(&games).unwrap();
+        let exe = FakeSetup::gog("1", "Dark Cave").file("a", b"a").write(&games, "setup_cave").unwrap();
+        let fake = FakeSteam::create(&dir.path().join("Steam")).unwrap();
+        let steam = Steam::open(&fake.root).unwrap();
+        let options = ScanOptions { settle: Duration::ZERO, ..ScanOptions::usual(dir.path()) };
+        let plan =
+            plan(&steam, RECENT_USER, &Library::default(), &scan(&[games], &options), &Options::default()).unwrap();
+        let entries = entries(&plan, &[], &steam, &[], &Settings::default());
+        let [entry] = &entries[..] else { panic!("{entries:#?}") };
+        assert_eq!((entry.key.as_str(), entry.title.as_str()), (exe.to_str().unwrap(), "Dark Cave"));
+        assert_eq!(entry.about, "Ready to install, version 1.0");
+        assert!(entry.state.is_above() && !entry.state.can_tick() && !entry.ticked);
+        assert_eq!(entry.source, Source::None);
+    }
 }

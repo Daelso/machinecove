@@ -147,7 +147,7 @@ fn carry_out(errand: &Errand, returning: bool) -> Result<String> {
 pub fn perform(cove: &Cove, settings: &Settings, errand: &Errand, progress: &mut dyn FnMut(&str)) -> Result<String> {
     match errand {
         Errand::Apply(seen) => {
-            let scans = scan(&settings.folders, &ScanOptions::default());
+            let scans = scan(&settings.folders, &ScanOptions::usual(cove.data));
             let options = settings.options();
             let plan = cove.preview(&scans, &options)?;
             if plan.fingerprint() != *seen {

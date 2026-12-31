@@ -104,7 +104,8 @@ impl World {
     }
 
     fn rescan(&mut self) {
-        self.scans = scan(&[self.dir.path().join("Games")], &ScanOptions { settle: Duration::ZERO });
+        self.scans =
+            scan(&[self.dir.path().join("Games")], &ScanOptions { settle: Duration::ZERO, ..ScanOptions::default() });
     }
 
     fn job(&self) -> Job<'_> {

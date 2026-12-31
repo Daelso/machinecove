@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use machinecove_testkit::setup::FakeSetup;
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, write};
 use std::collections::BTreeMap;
 use std::fs;
@@ -84,6 +85,42 @@ fn scan_lists_games_and_explains_on_request() {
     assert!(out.lines().any(|l| l.contains("Collection") && l.trim_start().starts_with("check")), "{out}");
     assert!(!out.contains("Unreal"));
     assert!(demo.ok(&["scan", "Games", "--settle", "0", "--explain"]).contains("Unreal's starter program"));
+}
+
+#[test]
+fn installers_from_gog_are_listed_and_explained() {
+    let demo = Demo::new();
+    let games = demo.dir.path().join("Games");
+    let cave = |build: &str| FakeSetup::gog("1", "Dark Cave").version("1.4").build_id(build).file("a", b"a");
+    cave("77").write(&games, "setup_cave").unwrap();
+    let bats = FakeSetup::gog("2", "Bats").addon_of("1").version("1.5").file("b", b"b");
+    bats.write(&games, "setup_bats").unwrap();
+    let lake = FakeSetup::gog("3", "Deep Lake").file("a", &[1; 500]).in_slices(300);
+    lake.write(&games, "setup_lake").unwrap();
+    fs::remove_file(games.join("setup_lake-1.bin")).unwrap();
+
+    let plain = demo.ok(&["scan", "Games", "--settle", "0"]);
+    let line = |out: &str, title: &str| out.lines().find(|l| l.contains(title)).unwrap_or_default().trim().to_string();
+    let cave_line = line(&plain, "Dark Cave");
+    assert!(cave_line.starts_with("ready to install"), "{plain}");
+    assert!(cave_line.ends_with("setup_cave.exe  |  version 1.4"), "{plain}");
+    let lake_line = line(&plain, "Deep Lake");
+    assert!(lake_line.starts_with("cannot install") && lake_line.contains("A part is missing: setup_lake-1.bin"));
+    assert!(!plain.contains("Bats"), "{plain}");
+
+    let full = demo.ok(&["scan", "Games", "--settle", "0", "--explain"]);
+    assert!(full.contains("GOG's number 1, version 1.4, build 77"), "{full}");
+    assert!(full.contains("With the DLC Bats  |  setup_bats.exe  |  version 1.5, build 123456"), "{full}");
+    let plan = demo.ok(&["apply", "Games", "--dry-run", "--settle", "0", "--take-over", "all"]);
+    assert!(plan.contains("  Dark Cave: Ready to install, version 1.4"), "{plan}");
+    assert!(!plan.contains("+ add Dark Cave"), "{plan}");
+
+    write(games.join("Cave/cave.exe"), FakeExe::gui().build()).unwrap();
+    write(games.join("Cave/goggame-1.info"), kit::gog_notes("Dark Cave", "1", "1", None)).unwrap();
+    let passed = "passed over       Dark Cave                setup_cave.exe  |  is installed already in";
+    assert!(!demo.ok(&["scan", "Games", "--settle", "0"]).contains("installed already"));
+    let full = demo.ok(&["scan", "Games", "--settle", "0", "--explain"]);
+    assert!(full.contains(passed), "{full}");
 }
 
 #[test]

@@ -9,8 +9,10 @@ use machinecove_engine::control::{LinuxSteam, SteamControl};
 use machinecove_engine::cove::{self, Cove};
 use machinecove_engine::errand::{self, Errand};
 use machinecove_engine::here::{self, Kind, usual_user};
+use machinecove_engine::installs::read::{Refusal, Setup};
 use machinecove_engine::launcher;
 use machinecove_engine::library::Library;
+use machinecove_engine::offer::Offer;
 use machinecove_engine::plan::{Change, FileChange, Options, Plan, TakeOver};
 use machinecove_engine::scan::{Found, ScanOptions, ScanResult, scan};
 use machinecove_engine::settings::Settings;
@@ -182,7 +184,8 @@ fn run_errand(words: &[String], on_desktop: bool) -> Result<()> {
 }
 
 fn scan_folders(folders: &Folders) -> Result<Vec<ScanResult>> {
-    let results = scan(&folders.folders, &ScanOptions { settle: Duration::from_secs(folders.settle) });
+    let usual = ScanOptions::usual(&here::data_folder()?);
+    let results = scan(&folders.folders, &ScanOptions { settle: Duration::from_secs(folders.settle), ..usual });
     if let [only] = results.as_slice()
         && let Some(problem) = &only.problem
     {
@@ -199,7 +202,19 @@ fn run_scan(folders: &Folders, explain: bool) -> Result<()> {
         }
         let width = result.games.iter().map(|g| g.title.text.chars().count()).max().unwrap_or(0).min(48);
         for game in &result.games {
-            print_game(game, width, explain);
+            match &game.installer {
+                Some(offer) => print_installer(game, offer, &result.root, width, explain),
+                None => print_game(game, width, explain),
+            }
+        }
+        for aside in result.asides.iter().filter(|_| explain) {
+            say!(
+                "  {:<17} {:<width$}  {}  |  {}",
+                "passed over",
+                aside.title,
+                below(&result.root, &aside.place),
+                aside.text
+            );
         }
         let ready = result.games.iter().filter(|g| g.detection.verdict == Verdict::Sure).count();
         say!("");
@@ -230,6 +245,38 @@ fn print_game(game: &Found, width: usize, explain: bool) {
                 say!("            {:+}  {}", reason.points, reason.text);
             }
         }
+    }
+}
+
+/// The path without the folder that was asked for.
+fn below(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).display().to_string()
+}
+
+fn print_installer(found: &Found, offer: &Offer, root: &Path, width: usize, explain: bool) {
+    let version = |setup: &Setup| match setup.version.as_str() {
+        "" => "no version".to_string(),
+        version => format!("version {version}"),
+    };
+    let (label, why) = match offer {
+        Offer::Ready { setup, .. } => ("ready to install", version(setup)),
+        Offer::No(Refusal::Copying) => ("still copying", String::new()),
+        other => ("cannot install", other.to_string()),
+    };
+    let details = [below(root, &found.place), why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    say!("  {label:<17} {:<width$}  {}", found.title.text, details.join("  |  "));
+    let Some(setup) = offer.setup().filter(|_| explain) else { return };
+    let build = |setup: &Setup| setup.build.as_ref().map(|build| format!(", build {build}")).unwrap_or_default();
+    say!("      GOG's number {}, {}{}", setup.id, version(setup), build(setup));
+    for concern in &setup.concerns {
+        say!("      It may not start: {concern}");
+    }
+    for part in &setup.brings {
+        say!("      Uses {part}, which Proton brings");
+    }
+    for addon in offer.addons() {
+        let file = below(root, &addon.exe);
+        say!("      With the DLC {}  |  {file}  |  {}{}", addon.title, version(addon), build(addon));
     }
 }
 

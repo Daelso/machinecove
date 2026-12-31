@@ -2,8 +2,10 @@
 
 use crate::files::is_recent;
 use crate::gog::{Gog, is_notes};
+use crate::installs::read::Memory;
 use crate::library::GogStart;
-use crate::{Error, Result};
+use crate::offer::{Aside, Offer};
+use crate::{Error, Result, offer};
 use machinecove_core::detect::{Detection, ExeFacts, FolderFacts, Program, Verdict, detect};
 use machinecove_core::gog::Notes;
 use machinecove_core::pe;
@@ -11,8 +13,8 @@ use machinecove_core::title::{Title, choose, from_gog};
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const MAX_DEPTH: usize = 6;
@@ -22,15 +24,29 @@ const MAX_PROGRAMS: usize = 200;
 const MARKER_DEPTH: usize = 3;
 const MAX_MARKERS: usize = 5_000;
 
+/// What the names of unfinished installs begin with. They are no games, wherever they lie.
+pub const WORK_FOLDER: &str = ".machinecove-install-";
+
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
     /// A game that changed more recently than this may still be copying. Zero turns the check off.
     pub settle: Duration,
+    /// The installers that were read before. Whoever scans more than once keeps it.
+    pub installers: Arc<Memory>,
 }
 
 impl Default for ScanOptions {
     fn default() -> Self {
-        Self { settle: Duration::from_secs(60) }
+        Self { settle: Duration::from_secs(60), installers: Arc::default() }
+    }
+}
+
+impl ScanOptions {
+    /// What the window, the errand and the command line all scan with, or their plans would differ.
+    ///
+    /// The folder is the one for MachineCove's own files. What installing leaves in it will count here.
+    pub fn usual(_data: &Path) -> Self {
+        Self::default()
     }
 }
 
@@ -50,6 +66,8 @@ pub struct Found {
     pub gog: Vec<Notes>,
     /// How GOG starts it, if `exe` is the program that GOG names.
     pub by_gog: Option<GogStart>,
+    /// Set if this is no game, but one of GOG's installers. Then `place` is the installer itself.
+    pub installer: Option<Offer>,
 }
 
 #[derive(Debug, Clone)]
@@ -58,19 +76,23 @@ pub struct ScanResult {
     pub games: Vec<Found>,
     /// Why the folder could not be read, for example because an SD card is not inserted.
     pub problem: Option<String>,
+    /// What was passed over on purpose.
+    pub asides: Vec<Aside>,
 }
 
 pub fn scan(roots: &[PathBuf], options: &ScanOptions) -> Vec<ScanResult> {
-    roots
+    let mut results: Vec<ScanResult> = roots
         .iter()
         .map(|root| {
             let root = std::path::absolute(root).unwrap_or_else(|_| root.clone());
             match scan_root(&root, options) {
-                Ok(games) => ScanResult { root, games, problem: None },
-                Err(e) => ScanResult { root, games: Vec::new(), problem: Some(e.to_string()) },
+                Ok(games) => ScanResult { root, games, problem: None, asides: Vec::new() },
+                Err(e) => ScanResult { root, games: Vec::new(), problem: Some(e.to_string()), asides: Vec::new() },
             }
         })
-        .collect()
+        .collect();
+    offer::relate(&mut results);
+    results
 }
 
 fn scan_root(root: &Path, options: &ScanOptions) -> Result<Vec<Found>> {
@@ -92,18 +114,22 @@ fn scan_root(root: &Path, options: &ScanOptions) -> Result<Vec<Found>> {
 
 fn look_at(place: &Path, options: &ScanOptions) -> Vec<Found> {
     if !place.is_dir() {
-        return vec![loose_program(place, options)];
+        return loose_program(place, options);
     }
     let listing = Listing::read(place, options);
-    group_members(place, &listing, options).unwrap_or_else(|| vec![listing.judge(place)])
+    group_members(place, &listing, options).unwrap_or_else(|| {
+        let found = listing.judge(place);
+        listing.with_installers(found, options)
+    })
 }
 
 /// Judges one folder under another name than its own, also if it was made a moment ago.
 pub fn judge(place: &Path, title: &str) -> Found {
-    Listing::read(place, &ScanOptions { settle: Duration::ZERO }).judge_as(place, place, title)
+    Listing::read(place, &ScanOptions { settle: Duration::ZERO, ..ScanOptions::default() })
+        .judge_as(place, place, title)
 }
 
-fn loose_program(path: &Path, options: &ScanOptions) -> Found {
+fn loose_program(path: &Path, options: &ScanOptions) -> Vec<Found> {
     let listing = Listing {
         programs: vec![path.to_path_buf()],
         changed: path.metadata().is_ok_and(|m| is_recent(&m, options.settle)).then(|| name_of(path)),
@@ -114,7 +140,7 @@ fn loose_program(path: &Path, options: &ScanOptions) -> Found {
     if found.detection.verdict == Verdict::Sure {
         found.detection.verdict = Verdict::Check("a program on its own, without a game folder".into());
     }
-    found
+    listing.with_installers(found, options)
 }
 
 /// The games inside a folder such as "Puzzle Games", or `None` if the folder is itself a game.
@@ -132,13 +158,22 @@ fn group_members(place: &Path, listing: &Listing, options: &ScanOptions) -> Opti
     if children.len() < 2 {
         return None;
     }
-    let members: Vec<Found> = children.iter().map(|c| Listing::read(c, options).judge(c)).collect();
+    let members: Vec<(Listing, Found)> = children
+        .iter()
+        .map(|child| {
+            let listing = Listing::read(child, options);
+            let found = listing.judge(child);
+            (listing, found)
+        })
+        .collect();
     let clear_games = members
         .iter()
+        .map(|(_, found)| found)
         .filter(|m| !is_part_of_a_game(&m.place))
         .filter(|m| matches!(m.detection.verdict, Verdict::Sure | Verdict::StillCopying(_)))
         .count();
-    (clear_games >= 2).then_some(members)
+    let all = || members.into_iter().flat_map(|(listing, found)| listing.with_installers(found, options)).collect();
+    (clear_games >= 2).then(all)
 }
 
 fn is_part_of_a_game(path: &Path) -> bool {
@@ -194,6 +229,9 @@ impl Listing {
                     return out;
                 }
                 let (Ok(kind), path) = (entry.file_type(), entry.path()) else { continue };
+                if name_of(&path).starts_with(WORK_FOLDER) {
+                    continue;
+                }
                 if depth < MARKER_DEPTH
                     && out.markers.len() < MAX_MARKERS
                     && let Ok(inside) = path.strip_prefix(place)
@@ -225,6 +263,36 @@ impl Listing {
         }
         out.programs.sort();
         out
+    }
+
+    /// Puts GOG's installers in the place of a folder that only needs installing. A folder with a game stays that game,
+    /// whatever else lies in it.
+    fn with_installers(mut self, mut found: Found, options: &ScanOptions) -> Vec<Found> {
+        match found.detection.verdict {
+            Verdict::NeedsInstalling => {}
+            Verdict::StillCopying(_) => {
+                // It is too early to ask them, but a shortcut to an installer is no shortcut to a game.
+                found.programs.retain(|p| offer::name_in(p).is_none());
+                return vec![found];
+            }
+            _ => return vec![found],
+        }
+        let (mut offered, mut others) = (Vec::new(), Vec::new());
+        for (at, program) in std::mem::take(&mut self.programs).into_iter().enumerate() {
+            let installer = if at < MAX_PROGRAMS { offer::installer(&program, options) } else { None };
+            match installer {
+                Some(installer) => offered.push(installer),
+                None => others.push(program),
+            }
+        }
+        if offered.is_empty() {
+            return vec![found];
+        }
+        // Installers that are not GOG's still need the user.
+        self.programs = others;
+        let rest = self.judge(&found.place);
+        offered.extend((rest.detection.verdict != Verdict::NoProgram).then_some(rest));
+        offered
     }
 
     fn judge(&self, place: &Path) -> Found {
@@ -285,6 +353,7 @@ impl Listing {
             detection,
             gog: self.gog.notes.clone(),
             by_gog,
+            installer: None,
         }
     }
 }

@@ -4,6 +4,7 @@
 
 use crate::art::{self, Look};
 use crate::library::{Game, GogStart, Library, Written};
+use crate::offer::Offer;
 use crate::scan::{Found, ScanResult};
 use crate::steam::{Steam, Tool, read_or_empty, resolve_tool};
 use crate::{Error, Result};
@@ -71,6 +72,8 @@ pub enum Status {
     InSteam(u32),
     /// It cannot be added, for this reason.
     NotReady(String),
+    /// Not a game, but one of GOG's installers. It is never added.
+    Installer(Box<Offer>),
 }
 
 /// The launch options of a game.
@@ -317,7 +320,43 @@ impl Planner<'_> {
         }
     }
 
+    /// Lists an installer and nothing more. What was chosen for its path, or is in Steam, does not count: it is not a
+    /// game.
+    fn list_installer(&mut self, found: &Found, offer: &Offer) {
+        let title = &found.title.text;
+        if self.is_excluded(found, title) {
+            return;
+        }
+        match &found.detection.verdict {
+            copying @ Verdict::StillCopying(_) => self.explain_skip(title, copying),
+            _ => self.note(title, offer.to_string()),
+        }
+        self.games.push(Listed {
+            place: found.place.clone(),
+            title: title.clone(),
+            exe: None,
+            tool: self.default_tool.clone(),
+            launch: Launch::default(),
+            programs: Vec::new(),
+            status: Status::Installer(Box::new(offer.clone())),
+            included: false,
+        });
+    }
+
+    fn is_excluded(&mut self, found: &Found, title: &str) -> bool {
+        let place = crate::scan::name_of(&found.place);
+        let is = self.options.exclude.iter().any(|x| x.eq_ignore_ascii_case(title) || x.eq_ignore_ascii_case(&place));
+        if is {
+            self.note(title, "left out, as you asked");
+        }
+        is
+    }
+
     fn consider(&mut self, found: &Found) -> Result<()> {
+        if let Some(offer) = &found.installer {
+            self.list_installer(found, offer);
+            return Ok(());
+        }
         let choice = self.options.choices.get(&found.place).cloned().unwrap_or_default();
         let mut found = found.clone();
         if let Some(exe) = choice.exe.as_ref().filter(|e| e.is_file()) {
@@ -329,9 +368,7 @@ impl Planner<'_> {
         }
         let found = &found;
         let title = choice.title.clone().unwrap_or_else(|| found.title.text.clone());
-        let place = crate::scan::name_of(&found.place);
-        if self.options.exclude.iter().any(|x| x.eq_ignore_ascii_case(&title) || x.eq_ignore_ascii_case(&place)) {
-            self.note(&title, "left out, as you asked");
+        if self.is_excluded(found, &title) {
             return Ok(());
         }
         let known = self.known(found).or_else(|| self.moved_from(found));

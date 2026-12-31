@@ -40,7 +40,8 @@ impl World {
 
     fn plan_for(&self, user: u32) -> Plan {
         let steam = Steam::open(&self.fake.root).unwrap();
-        let found = scan(std::slice::from_ref(&self.games), &ScanOptions { settle: Duration::ZERO });
+        let found =
+            scan(std::slice::from_ref(&self.games), &ScanOptions { settle: Duration::ZERO, ..ScanOptions::default() });
         plan(&steam, user, &self.library, &found, &self.options).unwrap()
     }
 
@@ -398,7 +399,7 @@ fn a_second_account_shares_the_same_app_id() {
     w.apply();
     let id = w.named(FFR)[0].app_id;
     let steam = Steam::open(&w.fake.root).unwrap();
-    let found = scan(std::slice::from_ref(&w.games), &ScanOptions { settle: Duration::ZERO });
+    let found = scan(std::slice::from_ref(&w.games), &ScanOptions { settle: Duration::ZERO, ..ScanOptions::default() });
     let plan = plan(&steam, kit::OTHER_USER, &w.library, &found, &w.options).unwrap();
     assert!(matches!(plan.changes.as_slice(), [Change::Add { app_id, .. }] if *app_id == id), "{:#?}", plan.changes);
 }

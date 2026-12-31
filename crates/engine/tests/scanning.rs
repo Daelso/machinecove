@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn settled() -> ScanOptions {
-    ScanOptions { settle: Duration::ZERO }
+    ScanOptions { settle: Duration::ZERO, ..ScanOptions::default() }
 }
 
 fn games(root: &Path) -> Vec<Found> {
@@ -80,7 +80,8 @@ fn games_still_being_copied_wait() {
     assert_eq!(one(&found, "Moon Quest").detection.verdict, Verdict::Sure);
     assert!(matches!(one(&found, "Star Quest").detection.verdict, Verdict::StillCopying(_)));
     // Without the marker, a folder that changed a moment ago waits too.
-    let fresh = scan(&[dir.path().to_path_buf()], &ScanOptions { settle: Duration::from_secs(60) });
+    let fresh =
+        scan(&[dir.path().to_path_buf()], &ScanOptions { settle: Duration::from_secs(60), ..ScanOptions::default() });
     assert!(matches!(one(&fresh[0].games, "Moon Quest").detection.verdict, Verdict::StillCopying(_)));
 }
 

@@ -20,6 +20,7 @@ pub mod launcher;
 pub mod library;
 pub mod live;
 mod lock;
+pub mod offer;
 pub mod plan;
 pub mod saves;
 pub mod scan;
