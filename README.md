@@ -188,7 +188,7 @@ cargo test --workspace                       # uses pretend Steam folders, never
 | `crates/engine` | Scanning, planning, applying, backups, pictures, updates |
 | `crates/gui` | The window |
 | `crates/cli` | The program and its commands |
-| `packaging` | Installer, AppImage and Flatpak |
+| `packaging` | Installer, AppImage, Flatpak and the website |
 
 ## Licence
 

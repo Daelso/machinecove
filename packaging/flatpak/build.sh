@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes the signed Flatpak repository, as a folder for GitHub Pages. Runs inside the image from the Dockerfile.
+# Makes the signed Flatpak repository and the website, as a folder for GitHub Pages. Runs inside the image from the Dockerfile.
 # Usage: build.sh <program> <folder with the signing key> <folder to write>
 set -eu
 program=$1 keys=$2 out=$3
@@ -47,16 +47,5 @@ RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
 IsRuntime=false
 GPGKey=$public
 REF
-cat > "$out/index.html" <<PAGE
-<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
-<title>MachineCove</title>
-<style>body{background:#0f2c35;color:#eef6f4;font:20px/1.5 sans-serif;max-width:34em;margin:15vh auto;padding:0 1em}a{color:#ffcb47}</style>
-<h1>MachineCove</h1>
-<p>Adds folders of Windows games you already have to your Steam library, for SteamOS and Linux.</p>
-<p><a href="machinecove.flatpakref">Install the Flatpak</a>, or see <a href="https://github.com/Daelso/machinecove">the project page</a> for the installer and the AppImage.</p>
-</html>
-PAGE
+"$here/../site.sh" "$out"
 touch "$out/.nojekyll"
