@@ -278,6 +278,24 @@ fn files_that_are_not_windows_programs_are_refused() {
     }
 }
 
+#[test]
+fn a_programs_icons_come_largest_first_as_ico_files() {
+    let exe = FakeExe::gui().product("Ox").icon(32, 32, b"small").icon(0, 32, b"large").icon(32, 8, b"dull").build();
+    let icons = pe::icons(&mut Cursor::new(&exe)).unwrap();
+    assert_eq!(icons.iter().map(|i| &i[22..]).collect::<Vec<_>>(), [&b"large"[..], b"small", b"dull"]);
+    // One picture, as wide and high as 256, with 32 bits, 5 bytes long, right behind this.
+    assert_eq!(icons[0][..22], [0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 5, 0, 0, 0, 22, 0, 0, 0]);
+    assert_eq!(pe::read(&mut Cursor::new(&exe)).unwrap().string("ProductName"), Some("Ox"));
+}
+
+#[test]
+fn a_program_without_icons_has_none() {
+    for exe in [FakeExe::gui().build(), FakeExe::gui().product("Ox").build()] {
+        assert!(pe::icons(&mut Cursor::new(exe)).unwrap().is_empty());
+    }
+    assert!(pe::icons(&mut Cursor::new(b"#!/bin/sh")).is_err());
+}
+
 // ---- fuzzing: no input may crash a parser, and accepted input must round-trip.
 // For a longer run: PROPTEST_CASES=300000 cargo test --release -p machinecove-core --test formats
 
@@ -287,6 +305,7 @@ proptest! {
     #[test]
     fn random_bytes_never_crash(bytes in proptest::collection::vec(any::<u8>(), 0..600)) {
         let _ = pe::read(&mut Cursor::new(&bytes));
+        let _ = pe::icons(&mut Cursor::new(&bytes));
         let _ = appinfo::proton_tools(&mut BufReader::new(Cursor::new(&bytes)));
         let _ = compat::set_tools(&bytes, &[(5, Some("x"))]);
         if let Ok(doc) = bvdf::Document::parse(&bytes) {
@@ -303,6 +322,7 @@ proptest! {
             v
         };
         let _ = pe::read(&mut Cursor::new(hurt(FakeExe::gui().product("Some Game").build())));
+        let _ = pe::icons(&mut Cursor::new(hurt(FakeExe::gui().icon(32, 32, b"small").icon(0, 32, b"large").build())));
         let _ = appinfo::proton_tools(&mut BufReader::new(Cursor::new(hurt(kit::appinfo_v29()))));
         let split = kit::appinfo_v42(&[(891_390, &[("proton_11", "Proton 11.0", 1, "a,b")])]);
         let _ = appinfo::proton_tools(&mut BufReader::new(Cursor::new(hurt(split))));

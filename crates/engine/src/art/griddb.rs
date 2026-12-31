@@ -1,5 +1,6 @@
-//! Covers that people made, from SteamGridDB. Needs the user's own key.
+//! Pictures that people made, from SteamGridDB. Needs the user's own key.
 
+use super::Kind;
 use crate::key::Key;
 use crate::web::{Download, Reply, Trouble};
 use serde::Deserialize;
@@ -77,21 +78,8 @@ impl GridDb<'_> {
     /// Upright covers that do not move. What its makers marked as adult, a joke or flashing is left out.
     /// `None` if SteamGridDB does not know the game. Pages count from 0.
     pub fn covers(&self, game: Which, page: u32) -> Result<Option<Page>, Trouble> {
-        let game = match game {
-            Which::Steam(id) => format!("steam/{id}"),
-            Which::Own(id) => format!("game/{id}"),
-        };
-        let Some(answer) = self.list::<Listed>(&format!(
-            "{API}/grids/{game}?dimensions=600x900,660x930,342x482&mimes=image/png,image/jpeg,image/webp\
-             &types=static&nsfw=false&humor=false&epilepsy=false&limit={AT_ONCE}&page={page}"
-        ))?
-        else {
-            return Ok(None);
-        };
+        let Some(answer) = self.pictures(Kind::Cover, game, AT_ONCE, page)? else { return Ok(None) };
         let some = !answer.data.is_empty();
-        let ours = |url: &str| {
-            url.starts_with(PICTURES) && url.chars().all(|c| c.is_ascii_alphanumeric() || ":/._-?=%".contains(c))
-        };
         let covers: Vec<Cover> = answer
             .data
             .into_iter()
@@ -104,6 +92,29 @@ impl GridDb<'_> {
         Ok(Some(Page { covers, more: some && (page + 1).saturating_mul(AT_ONCE) < answer.total }))
     }
 
+    /// The address of the picture that SteamGridDB puts first, if it has one of this kind.
+    pub fn best(&self, kind: Kind, game: Which) -> Result<Option<String>, Trouble> {
+        let answer = self.pictures(kind, game, 10, 0)?;
+        Ok(answer.and_then(|a| a.data.into_iter().map(|p| p.url).find(|url| ours(url))))
+    }
+
+    fn pictures(&self, kind: Kind, game: Which, most: u32, page: u32) -> Result<Option<Answer<Listed>>, Trouble> {
+        let game = match game {
+            Which::Steam(id) => format!("steam/{id}"),
+            Which::Own(id) => format!("game/{id}"),
+        };
+        let (list, only) = match kind {
+            Kind::Cover => ("grids", "dimensions=600x900,660x930,342x482&mimes=image/png,image/jpeg,image/webp"),
+            Kind::Wide => ("grids", "dimensions=920x430,460x215&mimes=image/png,image/jpeg,image/webp"),
+            Kind::Hero => ("heroes", "mimes=image/png,image/jpeg,image/webp"),
+            Kind::Logo => ("logos", "mimes=image/png,image/webp"),
+            Kind::Icon => ("icons", "mimes=image/png"),
+        };
+        self.list(&format!(
+            "{API}/{list}/{game}?{only}&types=static&nsfw=false&humor=false&epilepsy=false&limit={most}&page={page}"
+        ))
+    }
+
     fn list<T: DeserializeOwned>(&self, url: &str) -> Result<Option<Answer<T>>, Trouble> {
         match self.web.ask(url, LONGEST_LIST, self.key)? {
             Reply::Missing => Ok(None),
@@ -112,4 +123,9 @@ impl GridDb<'_> {
                 .map_err(|_| Trouble::Other("SteamGridDB gave an odd answer".into())),
         }
     }
+}
+
+/// Whether an address in an answer leads to SteamGridDB's own pictures.
+fn ours(url: &str) -> bool {
+    url.starts_with(PICTURES) && url.chars().all(|c| c.is_ascii_alphanumeric() || ":/._-?=%".contains(c))
 }

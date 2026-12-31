@@ -1,13 +1,17 @@
-//! Pictures for games: found in Steam's own store without a key, picked by the user, or painted.
+//! Pictures for games: found in Steam's own store without a key, at SteamGridDB with one, in the game's program,
+//! picked by the user, or painted.
 
 pub mod griddb;
+pub mod inside;
 pub mod painted;
 pub mod picked;
 pub mod store;
 
 use crate::steam::Steam;
-use crate::web::Download;
+use crate::web::{Download, Trouble};
 use crate::{Error, Result, files};
+use griddb::{GridDb, Which};
+use machinecove_core::title::same_game;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +22,7 @@ const LARGEST: u64 = 20 * 1024 * 1024;
 const ASK_AGAIN: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const UNKNOWN: &str = "unknown";
 
-/// The four places where Steam shows a picture of a game.
+/// The five places where Steam shows a picture of a game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// Upright, in the library.
@@ -29,10 +33,12 @@ pub enum Kind {
     Hero,
     /// On top of the hero.
     Logo,
+    /// Small, in lists. Steam finds this one through the shortcut's own `icon` field.
+    Icon,
 }
 
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Cover, Self::Wide, Self::Hero, Self::Logo];
+    pub const ALL: [Self; 5] = [Self::Cover, Self::Wide, Self::Hero, Self::Logo, Self::Icon];
 
     /// What Steam puts after the app ID in the file's name.
     fn suffix(self) -> &'static str {
@@ -41,6 +47,7 @@ impl Kind {
             Self::Wide => "",
             Self::Hero => "_hero",
             Self::Logo => "_logo",
+            Self::Icon => "_icon",
         }
     }
 
@@ -50,6 +57,7 @@ impl Kind {
             Self::Wide => "wide",
             Self::Hero => "hero",
             Self::Logo => "logo",
+            Self::Icon => "icon",
         }
     }
 
@@ -107,22 +115,64 @@ impl Gallery {
         Self { folder: folder.to_path_buf() }
     }
 
-    /// Every picture for a title. A game the store does not know gets a painted cover.
+    /// Every picture for a title, painted where the store has none.
     pub fn pictures(&self, title: &str, web: &dyn Download) -> Result<Vec<Picture>> {
         Ok(Self::or_painted(self.from_store(title, Match::Automatic, web)?, title))
     }
 
-    /// Adds painted covers to a set that has no cover.
+    /// Paints what is missing from a set. A wide picture only goes with a painted cover, and a missing logo is
+    /// fine: Steam writes the title itself.
     pub fn or_painted(mut found: Vec<Picture>, title: &str) -> Vec<Picture> {
-        if !found.iter().any(|p| p.kind == Kind::Cover) {
+        let has = |found: &[Picture], kind| found.iter().any(|p| p.kind == kind);
+        let mut missing = vec![Kind::Hero, Kind::Icon];
+        if !has(&found, Kind::Cover) {
             found.retain(|p| p.kind != Kind::Wide);
-            for kind in [Kind::Cover, Kind::Wide] {
-                if let Ok(bytes) = painted::picture(title, kind) {
-                    found.push(Picture { kind, bytes });
+            missing.extend([Kind::Cover, Kind::Wide]);
+        }
+        missing.retain(|kind| !has(&found, *kind));
+        found.extend(missing.into_iter().filter_map(|kind| {
+            let bytes = painted::picture(title, kind).ok()?;
+            Some(Picture { kind, bytes })
+        }));
+        found
+    }
+
+    /// These kinds of picture from SteamGridDB, or as many as it has. Without a key, only those fetched before.
+    pub fn from_griddb(&self, title: &str, game: Match, kinds: &[Kind], db: Option<&GridDb>) -> Fetched {
+        let folder = self.folder.join("griddb").join(match game {
+            Match::Automatic => folder_name(title),
+            Match::App(id) => format!("store-{id}"),
+            Match::Nothing => return Fetched::default(),
+        });
+        let mut out = Fetched::default();
+        let mut games: Option<Vec<Which>> = None;
+        for kind in kinds {
+            let (file, none) = (folder.join(kind.name()), folder.join(format!("no-{}", kind.name())));
+            if let Ok(bytes) = fs::read(&file) {
+                out.pictures.push(Picture { kind: *kind, bytes });
+                continue;
+            }
+            let Some(db) = db.filter(|_| !is_fresh(&none)) else { continue };
+            let mut fetch = || {
+                if games.is_none() {
+                    games = Some(same_games(title, game, db)?);
+                }
+                best_of(*kind, games.as_deref().unwrap_or_default(), db)
+            };
+            // What cannot be stored is only fetched again next time.
+            match fetch() {
+                Ok(Some(bytes)) => {
+                    let _ = files::replace(&file, &bytes);
+                    out.pictures.push(Picture { kind: *kind, bytes });
+                }
+                Ok(None) => drop(files::replace(&none, b"")),
+                Err(e) => {
+                    out.trouble = Some(e);
+                    return out;
                 }
             }
         }
-        found
+        out
     }
 
     /// Only the store's own pictures, or none.
@@ -168,6 +218,41 @@ impl Gallery {
     }
 }
 
+/// What SteamGridDB had, and why it stopped if it did.
+#[derive(Debug, Default)]
+pub struct Fetched {
+    pub pictures: Vec<Picture>,
+    pub trouble: Option<Trouble>,
+}
+
+/// The game at SteamGridDB: by its number in the store if it has one, then by a title that is clearly the same.
+fn same_games(title: &str, game: Match, db: &GridDb) -> std::result::Result<Vec<Which>, Trouble> {
+    let store = match game {
+        Match::App(id) => Some(id),
+        _ => store::search(title, db.web).map_err(|e| Trouble::Other(e.to_string()))?.automatic,
+    };
+    let own = db.games(title)?.into_iter().find(|g| same_game(&g.name, title));
+    Ok(store.map(Which::Steam).into_iter().chain(own.map(|g| Which::Own(g.id))).collect())
+}
+
+/// The first good picture of this kind, made ready for Steam.
+fn best_of(kind: Kind, games: &[Which], db: &GridDb) -> std::result::Result<Option<Vec<u8>>, Trouble> {
+    for game in games {
+        let Some(url) = db.best(kind, *game)? else { continue };
+        let bytes = db.web.get(&url, LARGEST).map_err(|e| Trouble::Other(e.to_string()))?;
+        if let Some(good) = bytes.and_then(|b| picked::shaped(&picked::decode(&b).ok()?, kind).ok()) {
+            return Ok(Some(good));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether this note that there is no picture is still to be believed.
+fn is_fresh(note: &Path) -> bool {
+    let written = fs::metadata(note).and_then(|m| m.modified());
+    written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < ASK_AGAIN))
+}
+
 fn kept(folder: &Path) -> Option<Vec<Picture>> {
     if let Ok(age) = fs::metadata(folder.join(UNKNOWN)).and_then(|m| m.modified()) {
         return age.elapsed().is_ok_and(|a| a < ASK_AGAIN).then(Vec::new);
@@ -195,6 +280,12 @@ pub fn give(steam: &Steam, user: u32, app_id: u32, pictures: &[Picture]) -> Resu
         }
     }
     Ok(written)
+}
+
+/// Where a shortcut's icon is, or will be, in full: Steam reads this from its own folder.
+pub fn icon_file(steam: &Steam, user: u32, app_id: u32) -> PathBuf {
+    let file = grid(steam, user).join(format!("{app_id}{}.png", Kind::Icon.suffix()));
+    std::path::absolute(&file).unwrap_or(file)
 }
 
 /// The picture Steam shows for a shortcut right now.

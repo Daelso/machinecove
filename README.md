@@ -18,8 +18,8 @@ Point MachineCove at the folder that holds your games and it does those steps fo
 
 - **Finds the right program.** It looks past uninstallers, crash handlers and config tools, and asks when it is not
   sure.
-- **Sets title, cover and Proton version.** Covers come from Steam's store, from SteamGridDB with your own key, or
-  from a picture you choose. A game nobody has a cover for gets a painted one.
+- **Sets title, pictures and Proton version.** Cover, banner, logo and icon come from Steam's store, from the game
+  itself, or from SteamGridDB with your own key. You can also choose the cover. What nobody has gets painted.
 - **Needs only a controller.** You can add games straight from Gaming Mode.
 - **Is careful with Steam's files.** You see every change first, a backup is made, and the last change can be taken
   back.
@@ -112,9 +112,10 @@ Mode, the screen goes to Desktop Mode for about a minute and returns by itself.
 
 <img src="docs/pictures/confirm.png" width="410" alt="Every change is shown before it is made"> <img src="docs/pictures/options.png" width="410" alt="Title, cover, program and Proton can be changed for each game">
 
-**Covers from SteamGridDB:** copy your free API key from steamgriddb.com (Preferences → API) into a text file called
-`steamgriddb.txt`, and put it in your home folder. MachineCove finds it, tests it, stores it where only you can read
-it, and deletes the text file.
+**More pictures from SteamGridDB:** with a key, MachineCove fills in covers, banners, logos and icons that Steam's
+store does not have, and lets you choose among covers. Copy your free API key from steamgriddb.com (Preferences → API)
+into a text file called `steamgriddb.txt`, and put it in your home folder. MachineCove finds it, tests it, stores it
+where only you can read it, and deletes the text file.
 
 ## How I use it
 

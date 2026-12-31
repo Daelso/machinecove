@@ -426,7 +426,7 @@ impl World {
     }
 
     fn game(title: &str, look: &Look) -> Titled {
-        Titled { app_id: 99, title: title.into(), look: look.clone() }
+        Titled { app_id: 99, title: title.into(), look: look.clone(), exe: None }
     }
 
     fn wants(&self, title: &str, look: &Look) -> bool {
@@ -521,8 +521,9 @@ fn another_store_game_changes_every_automatic_picture() {
 
     // None of the store's games: everything of that game goes.
     w.illustrate("Darkwood", &look(Match::Nothing), &shop);
-    assert_eq!((w.seen("_hero"), w.seen("_logo"), w.file("99p.jpg")), (None, None, None));
-    assert!(w.file("99p.png").is_some() && !w.wants("Darkwood", &look(Match::Nothing)));
+    assert_eq!((w.file("99_hero.jpg"), w.seen("_logo"), w.file("99p.jpg")), (None, None, None));
+    assert!(w.file("99p.png").is_some() && w.file("99_hero.png").is_some());
+    assert!(!w.wants("Darkwood", &look(Match::Nothing)));
     w.illustrate("Darkwood", &look(Match::Automatic), &shop);
     assert_eq!((w.seen("p"), w.seen("_hero")), (Some(Seen::Red), Some(Seen::Red)));
 

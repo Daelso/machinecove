@@ -7,11 +7,13 @@ use crate::control::{LinuxSteam, State, SteamControl, on_path};
 use crate::cove::{Cove, library};
 use crate::library::Library;
 use crate::live::Shown;
+use crate::plan::Change;
 use crate::scan::{ScanOptions, scan};
 use crate::settings::Settings;
 use crate::trip::{Session, trip};
 use crate::web::Web;
 use crate::{Error, Result, files, here};
+use machinecove_core::shortcuts::Field;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -147,10 +149,7 @@ pub fn perform(cove: &Cove, settings: &Settings, errand: &Errand, progress: &mut
                 ));
             }
             let done = cove.apply(&scans, &options, &plan, progress)?;
-            Ok(done
-                .outcome
-                .as_ref()
-                .map_or_else(|| pictures(done.pictures, done.shown), |o| told(plan.changes.len(), o)))
+            Ok(done.outcome.as_ref().map_or_else(|| pictures(done.pictures, done.shown), |o| told(&plan.changes, o)))
         }
         Errand::Undo => Ok(format!("The last change was taken back.{}", restarted(&cove.undo(progress)?))),
         Errand::AddSelf => {
@@ -160,7 +159,11 @@ pub fn perform(cove: &Cove, settings: &Settings, errand: &Errand, progress: &mut
     }
 }
 
-fn told(changes: usize, outcome: &Outcome) -> String {
+fn told(changes: &[Change], outcome: &Outcome) -> String {
+    // Counted as the window lists them, where all new icons are one line.
+    let is_icon = |c: &&Change| matches!(c, Change::Update { field: Field::Icon, .. });
+    let icons = changes.iter().filter(is_icon).count();
+    let changes = changes.len() - icons + usize::from(icons > 0);
     let what = if changes == 1 { "1 change was".to_string() } else { format!("{changes} changes were") };
     format!("{what} made in Steam.{} You can take this back in the menu.", restarted(outcome))
 }
@@ -174,11 +177,11 @@ fn restarted(outcome: &Outcome) -> String {
 
 pub fn pictures(count: usize, shown: bool) -> String {
     match count {
-        0 => "Steam already has every cover.".into(),
-        1 if shown => "1 game got its cover.".into(),
-        1 => "1 game got its cover. Steam shows it after its next start.".into(),
-        n if shown => format!("{n} games got their covers."),
-        n => format!("{n} games got their covers. Steam shows them after its next start."),
+        0 => "Steam already has every picture.".into(),
+        1 if shown => "1 game got its pictures.".into(),
+        1 => "1 game got its pictures. Steam shows them after its next start.".into(),
+        n if shown => format!("{n} games got their pictures."),
+        n => format!("{n} games got their pictures. Steam shows them after its next start."),
     }
 }
 

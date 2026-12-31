@@ -916,8 +916,8 @@ fn go(view: &View, entries: &[Entry]) -> String {
     let games = |n| if n == 1 { "1 game".to_string() } else { format!("{n} games") };
     let changes = if others == 1 { "1 change".to_string() } else { format!("{others} changes") };
     match (adds, others) {
-        (0, 0) if view.covers == 1 => "Add 1 missing cover".into(),
-        (0, 0) if view.covers > 1 => format!("Add {} missing covers", view.covers),
+        (0, 0) if view.covers == 1 => "Add missing pictures to 1 game".into(),
+        (0, 0) if view.covers > 1 => format!("Add missing pictures to {} games", view.covers),
         (0, 0) => String::new(),
         (_, 0) => format!("Add {} to Steam", games(adds)),
         (0, _) => format!("Make {changes} in Steam"),

@@ -394,7 +394,7 @@ fn a_game_gets_its_pictures_with_the_shortcut_and_loses_them_with_undo() {
     let plan = cove.preview(&w.scans, &w.options).unwrap();
     let done = cove.apply(&w.scans, &w.options, &plan, &mut |_| {}).unwrap();
     assert!(done.outcome.is_some() && done.pictures >= 1);
-    assert_eq!(count(), 2 * done.pictures);
+    assert_eq!(count(), 4 * done.pictures, "cover, wide picture, banner and icon");
 
     // Only pictures are missing: Steam stays open.
     fs::remove_dir_all(&grid).unwrap();
@@ -434,11 +434,18 @@ fn machinecove_can_put_itself_in_steam_with_its_own_pictures() {
     let grid = w.steam.shortcuts_path(RECENT_USER).with_file_name("grid");
     let list = machinecove_core::shortcuts::Shortcuts::parse(&w.files().0).unwrap().list();
     let id = list.last().unwrap().app_id;
-    for name in [format!("{id}p.png"), format!("{id}.png"), format!("{id}_hero.png"), format!("{id}_logo.png")] {
+    for name in [
+        format!("{id}p.png"),
+        format!("{id}.png"),
+        format!("{id}_hero.png"),
+        format!("{id}_logo.png"),
+        format!("{id}_icon.png"),
+    ] {
         assert!(grid.join(&name).is_file(), "{name}");
     }
     assert!(cove.add_self(&exe, &mut |_| {}).is_err());
     assert!(grid.join(format!("{id}p.png")).is_file(), "a second try must not take the pictures away");
+    assert_eq!(list.last().unwrap().icon, grid.join(format!("{id}_icon.png")).to_str().unwrap());
     cove.undo(&mut |_| {}).unwrap();
     assert_eq!(fs::read_dir(&grid).unwrap().count(), 0);
 }

@@ -140,7 +140,7 @@ pub struct View {
     /// What the next apply does, in words.
     pub changes: Vec<String>,
     pub adds: usize,
-    /// Games in Steam without a cover.
+    /// Games in Steam without a cover or other pictures.
     pub covers: usize,
     pub fingerprint: String,
     pub problems: Vec<String>,
@@ -426,7 +426,7 @@ impl Core {
                 let games = cove.wanting(&plan);
                 let mut count = 0;
                 if !games.is_empty() {
-                    say("Finding covers");
+                    say("Finding pictures");
                     count = cove.illustrate(&plan, &|_, _| {})?;
                 }
                 if plan.changes.is_empty() {
@@ -557,12 +557,18 @@ pub fn tool_name(tools: &[Tool], name: &str) -> String {
 
 fn in_words(changes: &[Change], tools: &[Tool]) -> Vec<String> {
     let mut lines = Vec::new();
+    let mut icons = 0;
     for change in changes {
         lines.push(match change {
             Change::Add { title, .. } => format!("Add {title}"),
             Change::Update { title, field: Field::Name, to, .. } => format!("Rename {title} to {to}"),
             // This comes along with a change of program.
             Change::Update { field: Field::StartDir, .. } => continue,
+            // After an update to a version with icons, this is every game at once.
+            Change::Update { field: Field::Icon, .. } => {
+                icons += 1;
+                continue;
+            }
             Change::Update { title, field: Field::Exe, to, .. } => {
                 format!("Start {title} with {}", name(Path::new(to.trim_matches('"'))))
             }
@@ -571,6 +577,11 @@ fn in_words(changes: &[Change], tools: &[Tool]) -> Vec<String> {
             Change::SetTool { title, to, .. } => format!("Use {} for {title}", tool_name(tools, to)),
             Change::Remove { title, .. } => format!("Take {title} out of Steam"),
         });
+    }
+    match icons {
+        0 => {}
+        1 => lines.push("Give 1 game an icon".into()),
+        n => lines.push(format!("Give {n} games an icon")),
     }
     lines
 }

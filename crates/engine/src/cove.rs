@@ -96,7 +96,8 @@ impl Cove<'_> {
             let file = art::in_steam(self.steam, self.user, app_id, *kind)?;
             Some(Shown { app_id, title: title.to_string(), kind: *kind, file })
         };
-        kinds.iter().filter_map(shown).collect()
+        // Steam only looks at icons when it starts.
+        kinds.iter().filter(|k| **k != Kind::Icon).filter_map(shown).collect()
     }
 
     /// Gives one game the pictures the user just chose for it. Steam's own lists stay as they are, so Steam can
@@ -174,6 +175,7 @@ impl Cove<'_> {
             app_id: apply::program_id(self.steam, self.user, &program)?,
             title: OWN_NAME.into(),
             look: Look::default(),
+            exe: None,
         };
         let _ = self.album.place(self.steam, self.user, &[Set::ready(game, own_pictures())]);
         let (library, backups) = (self.library(), self.backups());
@@ -186,11 +188,12 @@ impl Cove<'_> {
 const OWN_NAME: &str = "MachineCove";
 
 fn own_pictures() -> Vec<Picture> {
-    let all: [(Kind, &[u8]); 4] = [
+    let all: [(Kind, &[u8]); 5] = [
         (Kind::Cover, include_bytes!("../art/cover.png")),
         (Kind::Wide, include_bytes!("../art/wide.png")),
         (Kind::Hero, include_bytes!("../art/hero.png")),
         (Kind::Logo, include_bytes!("../art/logo.png")),
+        (Kind::Icon, include_bytes!("../art/icon.png")),
     ];
     all.into_iter().map(|(kind, bytes)| Picture { kind, bytes: bytes.to_vec() }).collect()
 }
@@ -213,5 +216,6 @@ fn titled(game: &Game, plan: &Plan) -> Titled {
         app_id: game.app_id,
         title: game.title_edit.clone().unwrap_or_else(|| game.title.clone()),
         look: plan.looks.get(&game.place).cloned().unwrap_or_default(),
+        exe: Some(game.exe_edit.as_ref().unwrap_or(&game.exe).clone()),
     }
 }

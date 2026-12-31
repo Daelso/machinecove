@@ -1,8 +1,8 @@
-//! A cover for games without a picture: a painted boat hull, with the title where a boat carries its name.
+//! Pictures for games without any: a painted boat hull, with the title where a boat carries its name.
 
 use super::Kind;
 use crate::{Error, Result};
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontRef, OutlinedGlyph, Point, PxScale, ScaleFont, point};
 use image::{ImageFormat, Rgb, RgbImage};
 use std::io::Cursor;
 
@@ -36,8 +36,13 @@ pub fn hull(title: &str) -> Hull {
 }
 
 pub fn picture(title: &str, kind: Kind) -> Result<Vec<u8>> {
-    let (width, height) = if kind == Kind::Cover { (600u32, 900u32) } else { (920, 430) };
     let hull = hull(title);
+    let (width, height) = match kind {
+        Kind::Cover => (600u32, 900u32),
+        Kind::Hero => return png(&planks(hull)),
+        Kind::Icon => return png(&badge(title, hull)?),
+        Kind::Wide | Kind::Logo => (920, 430),
+    };
     let line = height * 80 / 100;
     let mut image = RgbImage::from_fn(width, height, |_, y| {
         colour(if y < line {
@@ -50,9 +55,74 @@ pub fn picture(title: &str, kind: Kind) -> Result<Vec<u8>> {
     });
     let margin = 46.0;
     letter(&mut image, title, hull.ink, margin, (width as f32 - 2.0 * margin, line as f32 - 1.6 * margin))?;
+    png(&image)
+}
+
+fn png(image: &RgbImage) -> Result<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
-    image.write_to(&mut out, ImageFormat::Png).map_err(|e| Error::new(format!("a cover could not be painted: {e}")))?;
+    image
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|e| Error::new(format!("a picture could not be painted: {e}")))?;
     Ok(out.into_inner())
+}
+
+/// The hull from close by, behind the top of the game's page. Without the title, because Steam writes that
+/// on it in white, and dark enough for that.
+fn planks(hull: Hull) -> RgbImage {
+    const PLANK: u32 = 62;
+    let (width, height) = (1920u32, 620u32);
+    let line = height * 80 / 100;
+    RgbImage::from_fn(width, height, |_, y| {
+        let (paint, light) = if y < line {
+            let seam = if y % PLANK < 3 { 0.8 } else { 1.0 };
+            (hull.paint, (0.72 - 0.3 * y as f32 / line as f32) * seam)
+        } else if y < line + 8 {
+            (hull.ink, 0.6)
+        } else {
+            (hull.band, 0.45)
+        };
+        Rgb(colour(paint).0.map(|c| (f32::from(c) * light) as u8))
+    })
+}
+
+/// The first letter on a piece of hull, for Steam's list.
+fn badge(title: &str, hull: Hull) -> Result<RgbImage> {
+    const SIDE: u32 = 256;
+    let line = SIDE * 82 / 100;
+    let mut image = RgbImage::from_fn(SIDE, SIDE, |_, y| {
+        colour(if y < line {
+            hull.paint
+        } else if y < line + 10 {
+            hull.ink
+        } else {
+            hull.band
+        })
+    });
+    let font = FontRef::try_from_slice(LETTERS).map_err(|e| Error::new(e.to_string()))?;
+    let first = title.chars().find(|c| c.is_alphanumeric()).and_then(|c| c.to_uppercase().next());
+    let Some(id) = first.map(|c| font.glyph_id(c)).filter(|id| id.0 != 0) else { return Ok(image) };
+    let size = 230.0;
+    // In the middle of the paint, by the ink itself rather than the space around it.
+    if let Some(shape) = font.outline_glyph(id.with_scale_and_position(size, point(0.0, 0.0))) {
+        let b = shape.px_bounds();
+        let at = point((SIDE as f32 - b.width()) / 2.0, (line as f32 - b.height()) / 2.0);
+        ink_in(&mut image, &shape, at, colour(hull.ink));
+    }
+    Ok(image)
+}
+
+fn ink_in(image: &mut RgbImage, shape: &OutlinedGlyph, at: Point, ink: Rgb<u8>) {
+    shape.draw(|dx, dy, cover| {
+        let (px, py) = (at.x + dx as f32, at.y + dy as f32);
+        if px >= 0.0
+            && py >= 0.0
+            && let Some(pixel) = image.get_pixel_mut_checked(px as u32, py as u32)
+        {
+            for (now, want) in pixel.0.iter_mut().zip(ink.0) {
+                *now = (f32::from(*now) + (f32::from(want) - f32::from(*now)) * cover.min(1.0)) as u8;
+            }
+        }
+    });
 }
 
 /// Writes the title as large as fits. A title in letters the font lacks is left to Steam's own label.
@@ -83,17 +153,7 @@ fn letter(image: &mut RgbImage, title: &str, ink: u32, margin: f32, room: (f32, 
             let id = font.glyph_id(c);
             if let Some(shape) = font.outline_glyph(id.with_scale_and_position(size, point(x, baseline))) {
                 let corner = shape.px_bounds().min;
-                shape.draw(|dx, dy, cover| {
-                    let (px, py) = (corner.x + dx as f32, corner.y + dy as f32);
-                    if px >= 0.0
-                        && py >= 0.0
-                        && let Some(pixel) = image.get_pixel_mut_checked(px as u32, py as u32)
-                    {
-                        for (now, want) in pixel.0.iter_mut().zip(ink.0) {
-                            *now = (f32::from(*now) + (f32::from(want) - f32::from(*now)) * cover.min(1.0)) as u8;
-                        }
-                    }
-                });
+                ink_in(image, &shape, corner, ink);
             }
             x += scaled.h_advance(id);
         }

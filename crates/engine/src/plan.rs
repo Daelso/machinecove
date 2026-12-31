@@ -2,7 +2,7 @@
 //!
 //! A dry run prints a [`Plan`]; a real apply writes the same plan. Neither decides anything itself.
 
-use crate::art::Look;
+use crate::art::{self, Look};
 use crate::library::{Game, Library, Written};
 use crate::scan::{Found, ScanResult};
 use crate::steam::{Steam, Tool, read_or_empty, resolve_tool};
@@ -475,7 +475,7 @@ impl Planner<'_> {
             name: title.clone(),
             exe: target.exe.clone(),
             start_dir: target.start_dir.clone(),
-            icon: String::new(),
+            icon: self.icon(app_id),
             launch_options: launch_options.clone(),
         });
         if self.mapping.get(&app_id.to_string()) != Some(&tool) {
@@ -490,13 +490,18 @@ impl Planner<'_> {
             tool: tool.clone(),
             old_prefix: self.steam.has_prefix(app_id),
         });
-        let user = self.user;
+        let (user, icon) = (self.user, self.icon(app_id));
         if let Some(game) = self.library.games.get_mut(at) {
             game.tool_written = Some(tool);
-            game.written
-                .insert(user, Written { name: title, exe: target.exe, start_dir: target.start_dir, launch_options });
+            let (exe, start_dir) = (target.exe, target.start_dir);
+            game.written.insert(user, Written { name: title, exe, start_dir, launch_options, icon });
         }
         Ok(())
+    }
+
+    /// What the shortcut says about its icon. The file itself comes with the other pictures.
+    fn icon(&self, app_id: u32) -> String {
+        art::icon_file(self.steam, self.user, app_id).to_str().unwrap_or_default().to_string()
     }
 
     /// Updates fields that still hold what MachineCove wrote. Anything else is the user's own edit.
@@ -512,11 +517,13 @@ impl Planner<'_> {
         } else {
             (format!("{}{}", target.exe, arguments(&current.exe)), target.start_dir)
         };
+        let icon = self.icon(app_id);
         for (field, now, last, want) in [
             (Field::Name, &current.name, &mut written.name, &title),
             (Field::Exe, &current.exe, &mut written.exe, &exe),
             (Field::StartDir, &current.start_dir, &mut written.start_dir, &start_dir),
             (Field::LaunchOptions, &current.launch_options, &mut written.launch_options, &launch_options),
+            (Field::Icon, &current.icon, &mut written.icon, &icon),
         ] {
             if now == want || now != last {
                 continue;
@@ -564,6 +571,8 @@ impl Planner<'_> {
                 exe: shortcut.exe.clone(),
                 start_dir: shortcut.start_dir.clone(),
                 launch_options: shortcut.launch_options.clone(),
+                // So that an icon the user chose counts as their edit, and an empty place gets one.
+                icon: String::new(),
             },
         );
         let exe = PathBuf::from(unquote(&shortcut.exe));

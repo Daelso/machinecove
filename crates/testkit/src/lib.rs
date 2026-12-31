@@ -13,11 +13,13 @@ pub struct FakeExe {
     pub subsystem: u16,
     pub dll: bool,
     pub strings: Vec<(String, String)>,
+    /// The width of each icon, with 0 for 256, how many bits its pixels have, and its contents.
+    pub icons: Vec<(u8, u16, Vec<u8>)>,
 }
 
 impl FakeExe {
     pub fn gui() -> Self {
-        Self { subsystem: GUI, dll: false, strings: Vec::new() }
+        Self { subsystem: GUI, dll: false, strings: Vec::new(), icons: Vec::new() }
     }
 
     pub fn console() -> Self {
@@ -33,10 +35,15 @@ impl FakeExe {
         self.with("ProductName", value)
     }
 
+    pub fn icon(mut self, width: u8, bits: u16, contents: &[u8]) -> Self {
+        self.icons.push((width, bits, contents.to_vec()));
+        self
+    }
+
     pub fn build(&self) -> Vec<u8> {
         const RAW: usize = 0x200;
         const VA: u32 = 0x1000;
-        let resources = if self.strings.is_empty() { Vec::new() } else { resource_section(VA, &self.strings) };
+        let resources = resource_section(VA, &self.resources());
 
         let mut out = vec![0u8; RAW];
         out[0..2].copy_from_slice(b"MZ");
@@ -63,6 +70,26 @@ impl FakeExe {
         out.extend_from_slice(&resources);
         out
     }
+
+    /// Kind, number and contents, sorted as Windows wants them.
+    fn resources(&self) -> Vec<(u32, u32, Vec<u8>)> {
+        let mut all: Vec<(u32, u32, Vec<u8>)> =
+            (1..).zip(&self.icons).map(|(id, (_, _, contents))| (3, id, contents.clone())).collect();
+        if !self.icons.is_empty() {
+            let mut group = vec![0, 0, 1, 0, self.icons.len() as u8, 0];
+            for (id, (width, bits, contents)) in (1u16..).zip(&self.icons) {
+                group.extend_from_slice(&[*width, *width, 0, 0, 1, 0]);
+                group.extend_from_slice(&bits.to_le_bytes());
+                group.extend_from_slice(&(contents.len() as u32).to_le_bytes());
+                group.extend_from_slice(&id.to_le_bytes());
+            }
+            all.push((14, 1, group));
+        }
+        if !self.strings.is_empty() {
+            all.push((16, 1, version_blob(&self.strings)));
+        }
+        all
+    }
 }
 
 fn put16(buf: &mut [u8], at: usize, v: u16) {
@@ -73,20 +100,40 @@ fn put32(buf: &mut [u8], at: usize, v: u32) {
     buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-fn resource_section(va: u32, strings: &[(String, String)]) -> Vec<u8> {
-    let blob = version_blob(strings);
-    let mut out = vec![0u8; 88];
-    // Three directory levels (type 16 = version, name 1, language 0x409), then the data entry.
-    for (level, id) in [(0usize, 16u32), (1, 1), (2, 0x409)] {
-        let at = level * 24;
-        put16(&mut out, at + 14, 1);
-        put32(&mut out, at + 16, id);
-        let next = ((level + 1) * 24) as u32;
-        put32(&mut out, at + 20, if level < 2 { next | 0x8000_0000 } else { next });
+fn resource_section(va: u32, all: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
+    if all.is_empty() {
+        return Vec::new();
     }
-    put32(&mut out, 72, va + 88);
-    put32(&mut out, 76, blob.len() as u32);
-    out.extend_from_slice(&blob);
+    // Three directory levels (kind, number, language), then where each one's contents are, then the contents.
+    let mut kinds: Vec<u32> = all.iter().map(|r| r.0).collect();
+    kinds.dedup();
+    let root = 16 + kinds.len() * 8;
+    let numbers = root + kinds.len() * 16 + all.len() * 8;
+    let entries = numbers + all.len() * 24;
+    let mut out = vec![0u8; entries + all.len() * 16];
+    put16(&mut out, 14, kinds.len() as u16);
+    let (mut at, mut n) = (root, 0);
+    for (i, kind) in kinds.iter().enumerate() {
+        put32(&mut out, 16 + i * 8, *kind);
+        put32(&mut out, 20 + i * 8, at as u32 | 0x8000_0000);
+        let same: Vec<_> = all.iter().filter(|r| r.0 == *kind).collect();
+        put16(&mut out, at + 14, same.len() as u16);
+        for (j, (_, id, contents)) in same.iter().enumerate() {
+            let (language, entry) = (numbers + n * 24, entries + n * 16);
+            put32(&mut out, at + 16 + j * 8, *id);
+            put32(&mut out, at + 20 + j * 8, language as u32 | 0x8000_0000);
+            put16(&mut out, language + 14, 1);
+            put32(&mut out, language + 16, 0x409);
+            put32(&mut out, language + 20, entry as u32);
+            out.resize(out.len().next_multiple_of(4), 0);
+            let start = out.len() as u32;
+            put32(&mut out, entry, va + start);
+            put32(&mut out, entry + 4, contents.len() as u32);
+            out.extend_from_slice(contents);
+            n += 1;
+        }
+        at += 16 + same.len() * 8;
+    }
     out
 }
 

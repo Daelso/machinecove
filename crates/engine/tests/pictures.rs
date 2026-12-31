@@ -51,6 +51,9 @@ fn shop() -> Shop {
     Shop { files, ..Shop::default() }
 }
 
+/// Everything from the store, and a painted icon.
+const COMPLETE: [&str; 5] = ["99.jpg", "99_hero.jpg", "99_icon.png", "99_logo.png", "99p.jpg"];
+
 struct World {
     dir: tempfile::TempDir,
     steam: Steam,
@@ -75,7 +78,7 @@ impl World {
 
     /// Finds and places the pictures for shortcut 99.
     fn illustrate(&self, title: &str, shop: &Shop) -> usize {
-        let games = [Titled { app_id: 99, title: title.into(), look: Look::default() }];
+        let games = [Titled { app_id: 99, title: title.into(), look: Look::default(), exe: None }];
         let found = self.album().gather(&self.steam, RECENT_USER, &games, shop, &|| {});
         self.album().place(&self.steam, RECENT_USER, &found).unwrap()
     }
@@ -93,12 +96,12 @@ impl World {
 }
 
 #[test]
-fn a_game_in_the_store_gets_all_four_pictures() {
+fn a_game_in_the_store_gets_all_its_pictures_and_an_icon() {
     let w = World::new();
     let set = w.gallery().pictures("Darkwood", &shop()).unwrap();
     let written = give(&w.steam, RECENT_USER, 99, &set).unwrap();
-    assert_eq!(written.len(), 4);
-    assert_eq!(w.files().keys().collect::<Vec<_>>(), ["99.jpg", "99_hero.jpg", "99_logo.png", "99p.jpg"]);
+    assert_eq!(written.len(), 5);
+    assert_eq!(w.files().keys().collect::<Vec<_>>(), COMPLETE);
 }
 
 #[test]
@@ -110,7 +113,7 @@ fn pictures_the_user_chose_are_never_replaced() {
     std::os::unix::fs::symlink("/nowhere", w.grid.join("99_hero.png")).unwrap();
     let set = w.gallery().pictures("Darkwood", &shop()).unwrap();
     let written = give(&w.steam, RECENT_USER, 99, &set).unwrap();
-    assert_eq!(written.len(), 2);
+    assert_eq!(written.len(), 3);
     assert_eq!(fs::read(w.grid.join("99p.png")).unwrap(), b"mine");
     assert!(!w.grid.join("99p.jpg").exists() && !w.grid.join("99_hero.jpg").exists());
     assert_eq!(give(&w.steam, RECENT_USER, 99, &set).unwrap(), Vec::<PathBuf>::new());
@@ -121,8 +124,8 @@ fn a_game_the_store_does_not_know_gets_a_painted_cover() {
     let w = World::new();
     let set = w.gallery().pictures("Bob's Homemade Game", &shop()).unwrap();
     let kinds: Vec<Kind> = set.iter().map(|p| p.kind).collect();
-    assert_eq!(kinds, [Kind::Cover, Kind::Wide]);
-    let cover = image::load_from_memory(&set[0].bytes).unwrap();
+    assert_eq!(kinds, [Kind::Hero, Kind::Icon, Kind::Cover, Kind::Wide]);
+    let cover = image::load_from_memory(&set[2].bytes).unwrap();
     assert_eq!((cover.width(), cover.height()), (600, 900));
 }
 
@@ -142,7 +145,7 @@ fn the_store_is_asked_once_and_the_answer_is_kept() {
 fn without_internet_nothing_is_kept_so_it_is_tried_again() {
     let w = World::new();
     assert!(w.gallery().pictures("Darkwood", &Shop { offline: true, ..shop() }).is_err());
-    assert_eq!(w.gallery().pictures("Darkwood", &shop()).unwrap().len(), 4);
+    assert_eq!(w.gallery().pictures("Darkwood", &shop()).unwrap().len(), 5);
 }
 
 #[test]
@@ -155,7 +158,9 @@ fn a_file_that_is_not_a_picture_is_not_used() {
     huge[16..20].copy_from_slice(&40_000_u32.to_be_bytes());
     shop.files.insert(format!("{STORE}/7/logo.png"), huge);
     let set = w.gallery().pictures("Darkwood", &shop).unwrap();
-    assert!(set.iter().all(|p| !matches!(p.kind, Kind::Hero | Kind::Logo)) && set.len() == 2);
+    let kinds: Vec<Kind> = set.iter().map(|p| p.kind).collect();
+    assert_eq!(kinds, [Kind::Cover, Kind::Wide, Kind::Hero, Kind::Icon]);
+    assert_eq!(set[2].bytes, painted::picture("Darkwood", Kind::Hero).unwrap());
 }
 
 #[test]
@@ -174,7 +179,7 @@ fn pictures_go_away_with_their_shortcut_but_only_ours() {
     w.list_in_steam(&[99]);
     assert_eq!(w.illustrate("Darkwood", &shop()), 1);
     w.album().tidy(&w.steam, RECENT_USER).unwrap();
-    assert_eq!(w.files().len(), 4, "the game is still in Steam");
+    assert_eq!(w.files().len(), 5, "the game is still in Steam");
     // The user replaces one of them, and has one for another game.
     fs::write(w.grid.join("99_hero.jpg"), "mine").unwrap();
     fs::write(w.grid.join("55p.png"), "mine").unwrap();
@@ -187,9 +192,9 @@ fn pictures_go_away_with_their_shortcut_but_only_ours() {
 fn a_painted_cover_makes_way_once_the_store_answers() {
     let w = World::new();
     assert_eq!(w.illustrate("Darkwood", &Shop { offline: true, ..shop() }), 1);
-    assert_eq!(w.files().keys().collect::<Vec<_>>(), ["99.png", "99p.png"]);
+    assert_eq!(w.files().keys().collect::<Vec<_>>(), ["99.png", "99_hero.png", "99_icon.png", "99p.png"]);
     assert_eq!(w.illustrate("Darkwood", &shop()), 1);
-    assert_eq!(w.files().keys().collect::<Vec<_>>(), ["99.jpg", "99_hero.jpg", "99_logo.png", "99p.jpg"]);
+    assert_eq!(w.files().keys().collect::<Vec<_>>(), COMPLETE);
     assert_eq!(w.illustrate("Darkwood", &shop()), 0, "nothing is left to do");
 }
 
@@ -198,7 +203,7 @@ fn a_corrected_title_gets_new_pictures_unless_the_user_chose_their_own() {
     let w = World::new();
     w.illustrate("Drkwood", &shop());
     assert_eq!(w.illustrate("Darkwood", &shop()), 1);
-    assert_eq!(w.files().len(), 4);
+    assert_eq!(w.files().len(), 5);
 
     let w = World::new();
     w.illustrate("Drkwood", &shop());
@@ -213,7 +218,7 @@ fn without_internet_the_store_is_not_asked_again_and_again() {
     let w = World::new();
     let shop = Shop { offline: true, ..shop() };
     let games: Vec<Titled> =
-        (0..50).map(|i| Titled { app_id: i, title: format!("Game {i}"), look: Look::default() }).collect();
+        (0..50).map(|i| Titled { app_id: i, title: format!("Game {i}"), look: Look::default(), exe: None }).collect();
     let found = w.album().gather(&w.steam, RECENT_USER, &games, &shop, &|| {});
     assert_eq!(found.len(), 50);
     assert!(shop.asked.lock().unwrap().len() <= 8);

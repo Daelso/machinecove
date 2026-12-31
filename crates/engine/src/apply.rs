@@ -3,6 +3,7 @@
 //! Steam rewrites its files when it closes, so every change follows the same steps: check, close Steam,
 //! work the change out again from what Steam has just saved, back up, write, check, start Steam.
 
+use crate::art;
 use crate::backup::{self, Backup, Copy, Details, Kind};
 use crate::control::{Mode, State, SteamControl};
 use crate::library::Library;
@@ -130,7 +131,7 @@ pub fn add_program(
             name: program.name.into(),
             exe: exe.clone(),
             start_dir: format!("\"{}\"", folder.display()),
-            icon: String::new(),
+            icon: art::icon_file(steam, user, app_id).to_str().unwrap_or_default().to_string(),
             launch_options: program.launch_options.into(),
         });
         Ok(shortcuts.to_bytes())

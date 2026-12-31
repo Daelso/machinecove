@@ -1,6 +1,7 @@
 //! Pictures the user picked. They come from anywhere, so each one is checked and then saved anew: Steam only
 //! ever gets files that MachineCove made itself.
 
+use super::Kind;
 use crate::{Error, Result, files};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -12,7 +13,6 @@ use std::path::{Path, PathBuf};
 pub const LARGEST: u64 = 20 * 1024 * 1024;
 /// Wide or high, in pixels.
 const LONGEST_SIDE: u32 = 8192;
-const COVER: (u32, u32) = (1200, 1800);
 
 /// The contents of a picture file. Only ordinary files are read, and no more than allowed.
 pub fn from_file(path: &Path) -> Result<Vec<u8>> {
@@ -67,19 +67,38 @@ pub fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     Ok(picture)
 }
 
-/// The middle of the picture, in the shape of a cover and no larger than Steam can use.
-fn as_cover(picture: &DynamicImage) -> Result<Vec<u8>> {
+/// The picture in the shape that Steam shows this kind in, and no larger than Steam can use. Covers, wide
+/// pictures and heroes keep the middle; logos and icons keep everything.
+pub(super) fn shaped(picture: &DynamicImage, kind: Kind) -> Result<Vec<u8>> {
+    let ((shape_w, shape_h), most, crop) = match kind {
+        Kind::Cover => ((2, 3), (1200, 1800), true),
+        Kind::Wide => ((92, 43), (920, 430), true),
+        Kind::Hero => ((96, 31), (3840, 1240), true),
+        Kind::Logo => ((16, 9), (1280, 720), false),
+        Kind::Icon => ((1, 1), (256, 256), false),
+    };
     let (w, h) = (picture.width(), picture.height());
-    let (width, height) = if w * 3 > h * 2 { ((h * 2 / 3).max(1), h) } else { (w, (w * 3 / 2).max(1)) };
-    let mut cover = picture.crop_imm((w - width) / 2, (h - height) / 2, width, height);
-    if width > COVER.0 {
-        cover = cover.resize_exact(COVER.0, COVER.1, FilterType::Lanczos3);
+    let mut out_of = if crop {
+        let (width, height) = if w * shape_h > h * shape_w {
+            ((h * shape_w / shape_h).max(1), h)
+        } else {
+            (w, (w * shape_h / shape_w).max(1))
+        };
+        picture.crop_imm((w - width) / 2, (h - height) / 2, width, height)
+    } else {
+        picture.clone()
+    };
+    if crop && out_of.width() > most.0 {
+        out_of = out_of.resize_exact(most.0, most.1, FilterType::Lanczos3);
+    } else if !crop && (w > most.0 || h > most.1) {
+        out_of = out_of.resize(most.0, most.1, FilterType::Lanczos3);
     }
-    let rgba = cover.to_rgba8();
+    let rgba = out_of.to_rgba8();
     let mut out = Cursor::new(Vec::new());
-    let written = if rgba.pixels().all(|p| p.0.last() == Some(&255)) {
+    // The shortcut names its icon's file, so that one is always a PNG.
+    let written = if kind != Kind::Icon && rgba.pixels().all(|p| p.0.last() == Some(&255)) {
         let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
-        cover.to_rgb8().write_with_encoder(encoder)
+        out_of.to_rgb8().write_with_encoder(encoder)
     } else {
         rgba.write_to(&mut out, ImageFormat::Png)
     };
@@ -103,7 +122,7 @@ impl Shelf {
         if bytes.len() as u64 > LARGEST {
             return Err(too_large());
         }
-        let cover = as_cover(&decode(bytes)?)?;
+        let cover = shaped(&decode(bytes)?, Kind::Cover)?;
         let extension = super::extension(&cover).unwrap_or("jpg");
         let sum: String = Sha256::digest(&cover).iter().take(16).map(|b| format!("{b:02x}")).collect();
         let name = format!("{sum}.{extension}");

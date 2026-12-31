@@ -1,16 +1,22 @@
 //! Reads the few facts MachineCove needs from a Windows program.
 //!
-//! The file is untrusted. Every size and count is capped, only headers and the version resource are
+//! The file is untrusted. Every size and count is capped, only headers, the version resource and icons are
 //! read (never the whole file), and nothing is ever run.
 
 use crate::{Error, Result};
 use std::io::{Read, Seek, SeekFrom};
 
+const RT_ICON: u32 = 3;
+const RT_GROUP_ICON: u32 = 14;
 const RT_VERSION: u32 = 16;
 const MAX_SECTIONS: u16 = 96;
 const MAX_RESOURCES: usize = 512;
 const MAX_VERSION_INFO: u32 = 64 * 1024;
 const MAX_STRINGS: usize = 256;
+const MAX_ICONS: usize = 64;
+const MAX_ICON: u32 = 2 * 1024 * 1024;
+/// The best few are enough: the others are smaller versions, for when a better one is damaged.
+const ICONS_READ: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subsystem {
@@ -34,7 +40,42 @@ impl PeInfo {
     }
 }
 
+struct Headers {
+    subsystem: Subsystem,
+    is_dll: bool,
+    /// The section table, or as much as there is, and where in memory the resources are.
+    resources: Option<(Vec<u8>, u32)>,
+}
+
 pub fn read<R: Read + Seek>(r: &mut R) -> Result<PeInfo> {
+    let Headers { subsystem, is_dll, resources } = headers(r)?;
+    // Damaged or missing version info is common and harmless: the program still counts.
+    let strings = resources.and_then(|(table, rva)| version_strings(r, &table, rva).ok()).unwrap_or_default();
+    Ok(PeInfo { subsystem, is_dll, strings })
+}
+
+/// The best versions of the program's icon, largest first, each as the contents of an `.ico` file.
+pub fn icons<R: Read + Seek>(r: &mut R) -> Result<Vec<Vec<u8>>> {
+    let Some((table, rva)) = headers(r)?.resources else { return Ok(Vec::new()) };
+    let Ok(group) = resource(r, &table, rva, RT_GROUP_ICON, None, MAX_VERSION_INFO) else { return Ok(Vec::new()) };
+    let mut all: Vec<&[u8]> = group.get(6..).unwrap_or_default().chunks_exact(14).take(MAX_ICONS).collect();
+    let width = |e: &[u8]| e.first().map_or(0, |w| if *w == 0 { 256 } else { u32::from(*w) });
+    all.sort_by_key(|e| std::cmp::Reverse((width(e), u16_at(e, 6).unwrap_or(0))));
+    let mut icons = Vec::new();
+    for entry in all.into_iter().take(ICONS_READ) {
+        let Ok(id) = u16_at(entry, 12) else { continue };
+        let Ok(contents) = resource(r, &table, rva, RT_ICON, Some(id.into()), MAX_ICON) else { continue };
+        let mut icon = vec![0, 0, 1, 0, 1, 0];
+        icon.extend_from_slice(entry.get(..8).unwrap_or_default());
+        icon.extend_from_slice(&(contents.len() as u32).to_le_bytes());
+        icon.extend_from_slice(&22u32.to_le_bytes());
+        icon.extend_from_slice(&contents);
+        icons.push(icon);
+    }
+    Ok(icons)
+}
+
+fn headers<R: Read + Seek>(r: &mut R) -> Result<Headers> {
     let not_windows = || Error::new("not a Windows program");
     let dos = bytes(r, 0, 64).map_err(|_| not_windows())?;
     if dos.get(..2) != Some(b"MZ") {
@@ -60,34 +101,40 @@ pub fn read<R: Read + Seek>(r: &mut R) -> Result<PeInfo> {
         3 => Subsystem::Console,
         _ => Subsystem::Other,
     };
-
-    // Damaged or missing version info is common and harmless: the program still counts.
-    let strings = u32_at(&optional, directories + 16)
-        .ok()
-        .filter(|rva| *rva != 0)
-        .and_then(|rva| {
-            let table = bytes(r, pe_at + 24 + u64::from(optional_len), usize::from(sections) * 40).ok()?;
-            version_strings(r, &table, rva).ok()
-        })
-        .unwrap_or_default();
-    Ok(PeInfo { subsystem, is_dll, strings })
+    let resources = u32_at(&optional, directories + 16).ok().filter(|rva| *rva != 0).and_then(|rva| {
+        let table = bytes(r, pe_at + 24 + u64::from(optional_len), usize::from(sections) * 40).ok()?;
+        Some((table, rva))
+    });
+    Ok(Headers { subsystem, is_dll, resources })
 }
 
 fn version_strings<R: Read + Seek>(r: &mut R, sections: &[u8], rva: u32) -> Result<Vec<(String, String)>> {
-    let root = file_offset(sections, rva).ok_or_else(|| Error::new("no resources"))?;
-    let kind = directory_entry(r, root, 0, Some(RT_VERSION))?;
-    let name = directory_entry(r, root, kind & 0x7fff_ffff, None)?;
-    let data_at = directory_entry(r, root, name & 0x7fff_ffff, None)?;
-    let data = bytes(r, root + u64::from(data_at & 0x7fff_ffff), 8)?;
-    let (at, len) = (u32_at(&data, 0)?, u32_at(&data, 4)?);
-    if len > MAX_VERSION_INFO {
-        return Err(Error::new("version info too large"));
-    }
-    let offset = file_offset(sections, at).ok_or_else(|| Error::new("version info outside the file"))?;
-    let blob = bytes(r, offset, len as usize)?;
+    let blob = resource(r, sections, rva, RT_VERSION, None, MAX_VERSION_INFO)?;
     let mut out = Vec::new();
     collect_strings(&blob, 0, &mut out);
     Ok(out)
+}
+
+/// The contents of the resource of this kind with this ID, or of the first one, in its first language.
+fn resource<R: Read + Seek>(
+    r: &mut R,
+    sections: &[u8],
+    rva: u32,
+    kind: u32,
+    id: Option<u32>,
+    largest: u32,
+) -> Result<Vec<u8>> {
+    let root = file_offset(sections, rva).ok_or_else(|| Error::new("no resources"))?;
+    let kind = directory_entry(r, root, 0, Some(kind))?;
+    let name = directory_entry(r, root, kind & 0x7fff_ffff, id)?;
+    let data_at = directory_entry(r, root, name & 0x7fff_ffff, None)?;
+    let data = bytes(r, root + u64::from(data_at & 0x7fff_ffff), 8)?;
+    let (at, len) = (u32_at(&data, 0)?, u32_at(&data, 4)?);
+    if len > largest {
+        return Err(Error::new("a resource is too large"));
+    }
+    let offset = file_offset(sections, at).ok_or_else(|| Error::new("a resource outside the file"))?;
+    bytes(r, offset, len as usize)
 }
 
 /// The target of the entry with this ID, or of the first entry.
@@ -98,7 +145,7 @@ fn directory_entry<R: Read + Seek>(r: &mut R, root: u64, at: u32, id: Option<u32
     entries
         .chunks_exact(8)
         .find(|e| id.is_none_or(|id| u32_at(e, 0) == Ok(id)))
-        .ok_or_else(|| Error::new("no version info"))
+        .ok_or_else(|| Error::new("no such resource"))
         .and_then(|e| u32_at(e, 4))
 }
 

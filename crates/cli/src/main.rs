@@ -291,7 +291,7 @@ fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool, yes: bool) -> 
     }
     print_plan(&plan, &desk.steam, &desk.user, &desk.users);
     if covers > 0 {
-        say!("  and covers for {covers} {}", if covers == 1 { "game" } else { "games" });
+        say!("  and pictures for {covers} {}", if covers == 1 { "game" } else { "games" });
     }
     if dry_run || (plan.changes.is_empty() && covers == 0) {
         return Ok(());
@@ -304,12 +304,12 @@ fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool, yes: bool) -> 
     }
     let done = cove.apply(&scans, &options, &plan, &mut |step| say!("{step}..."))?;
     if done.pictures > 0 {
-        say!("Covers added for {} {}.", done.pictures, if done.pictures == 1 { "game" } else { "games" });
+        say!("Pictures added for {} {}.", done.pictures, if done.pictures == 1 { "game" } else { "games" });
     }
     match &done.outcome {
         Some(outcome) => finish(outcome),
         None if done.shown => say!("Steam shows them now."),
-        None => say!("Steam shows new covers after its next start."),
+        None => say!("Steam shows new pictures after its next start."),
     }
     Ok(())
 }

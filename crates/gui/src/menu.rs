@@ -227,7 +227,7 @@ fn main_menu(view: &View) -> Sheet {
             save(&view.settings, 0, |s| s.remove_missing = !on),
         ));
     }
-    let key = if view.has_key { "In use" } else { "For more covers" };
+    let key = if view.has_key { "In use" } else { "For more pictures" };
     rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
     if !view.undo.is_empty() {
         rows.push(Row::new("Take back the last change", listed(&view.undo), Act::Open(Page::Undo)));
@@ -433,12 +433,12 @@ fn confirm(view: &View) -> Sheet {
         let (title, rows) = if view.covers == 0 {
             ("Steam is up to date", vec![Row::new("OK", "", Act::Back)])
         } else {
-            ("Add missing covers?", vec![Row::new("Add covers", "", go), Row::new("Not now", "", Act::Back)])
+            ("Add missing pictures?", vec![Row::new("Add pictures", "", go), Row::new("Not now", "", Act::Back)])
         };
         let text = match view.covers {
             0 => String::new(),
-            1 => "1 game has no cover in Steam. Steam keeps running.".into(),
-            n => format!("{n} games have no cover in Steam. Steam keeps running."),
+            1 => "1 game lacks pictures in Steam. Steam keeps running.".into(),
+            n => format!("{n} games lack pictures in Steam. Steam keeps running."),
         };
         return Sheet { title: title.into(), text, rows };
     }

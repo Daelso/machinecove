@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use machinecove_core::compat;
-use machinecove_core::shortcuts::Shortcuts;
+use machinecove_core::shortcuts::{Field, Shortcuts};
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, Choice, Options, Plan, Status, TakeOver, plan};
 use machinecove_engine::scan::{ScanOptions, scan};
@@ -103,6 +103,52 @@ fn a_rescan_adds_only_the_new_game() {
 }
 
 #[test]
+fn an_older_shortcut_gets_its_icon_once_but_never_instead_of_the_users() {
+    let icon = |w: &World| w.named(FFR)[0].icon.clone();
+    let mut w = World::new();
+    w.apply();
+    let id = w.named(FFR)[0].app_id;
+    let ours = icon(&w);
+    assert!(ours.ends_with(&format!("userdata/{RECENT_USER}/config/grid/{id}_icon.png")), "{ours}");
+
+    // As a version without icons left it.
+    let set = |w: &World, to: &str| {
+        let mut list = w.shortcuts();
+        assert!(list.set(id, Field::Icon, to));
+        fs::write(w.fake.shortcuts(RECENT_USER), list.to_bytes()).unwrap();
+    };
+    let forget = |w: &mut World| w.library.games[0].written.get_mut(&RECENT_USER).unwrap().icon.clear();
+    set(&w, "");
+    forget(&mut w);
+    let plan = w.apply();
+    assert!(
+        matches!(&plan.changes[..], [Change::Update { field: Field::Icon, to, .. }] if *to == ours),
+        "{:#?}",
+        plan.changes
+    );
+    assert_eq!((icon(&w), w.plan().changes), (ours, vec![]));
+
+    for theirs in ["/home/deck/mine.png", ""] {
+        set(&w, theirs);
+        assert_eq!(w.plan().changes, vec![], "changed or cleared by the user");
+    }
+    set(&w, "/home/deck/mine.png");
+    forget(&mut w);
+    assert_eq!(w.plan().changes, vec![], "set before there were icons");
+}
+
+#[test]
+fn a_list_of_games_from_an_older_version_still_loads() {
+    let mut w = World::new();
+    w.apply();
+    let mut old: serde_json::Value = serde_json::from_slice(&w.library.to_bytes().unwrap()).unwrap();
+    let written = &mut old["games"][0]["written"][RECENT_USER.to_string()];
+    assert!(written.as_object_mut().unwrap().remove("icon").is_some());
+    let loaded = Library::parse(old.to_string().as_bytes(), Path::new("library.json")).unwrap();
+    assert_eq!(loaded.games[0].written[&RECENT_USER].icon, "");
+}
+
+#[test]
 fn renaming_keeps_the_app_id() {
     let mut w = World::new();
     w.apply();
@@ -184,7 +230,11 @@ fn taking_over_keeps_the_id_and_name_and_sets_proton() {
     assert!(
         matches!(
             plan.changes.as_slice(),
-            [Change::TakeOver { app_id: 0x9999_0001, .. }, Change::SetTool { app_id: 0x9999_0001, .. }]
+            [
+                Change::TakeOver { app_id: 0x9999_0001, .. },
+                Change::Update { field: Field::Icon, .. },
+                Change::SetTool { app_id: 0x9999_0001, .. }
+            ]
         ),
         "{:#?}",
         plan.changes
@@ -206,7 +256,8 @@ fn taking_over_replaces_steams_default_name_but_keeps_the_id_and_proton() {
     w.options.take_over = TakeOver::All;
     let plan = w.apply();
     assert!(
-        matches!(plan.changes.as_slice(), [Change::TakeOver { .. }, Change::Update { to, .. }] if to == FFR),
+        matches!(plan.changes.as_slice(),
+            [Change::TakeOver { .. }, Change::Update { to, .. }, Change::Update { field: Field::Icon, .. }] if to == FFR),
         "{:#?}",
         plan.changes
     );

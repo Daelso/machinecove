@@ -91,6 +91,8 @@ fn script(picture: &Shown) -> Result<String> {
         Kind::Hero => 1,
         Kind::Logo => 2,
         Kind::Wide => 3,
+        // Part of the shortcut itself, so Steam has to start again for it.
+        Kind::Icon => return Err(Error::new("a running Steam takes no icons")),
     };
     let (id, title) = (picture.app_id, json!(picture.title));
     let data = BASE64_STANDARD.encode(&bytes);

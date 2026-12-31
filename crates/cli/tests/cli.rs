@@ -184,7 +184,10 @@ fn apply_undo_and_restore_work_around_a_running_steam() {
     assert_ne!(applied, original);
     assert_eq!(steam.log(), "start\n-shutdown\nstart\n");
     let grid = shortcuts.with_file_name("grid");
-    assert_eq!(fs::read_dir(&grid).unwrap().count(), 2, "a painted cover, upright and wide");
+    let list = machinecove_core::shortcuts::Shortcuts::parse(&applied).unwrap().list();
+    let icon = Path::new(&list.last().unwrap().icon);
+    assert!(icon.is_absolute() && icon.is_file(), "{icon:?}");
+    assert_eq!(fs::read_dir(&grid).unwrap().count(), 4, "a painted cover, wide picture, banner and icon");
 
     let again = demo.ok(&["apply", "Games", "--settle", "0", "--yes"]);
     assert!(again.contains("up to date"), "{again}");

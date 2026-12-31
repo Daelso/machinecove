@@ -69,9 +69,16 @@ fn grids(path: &str) -> String {
     }
     let page: usize = path.split("page=").nth(1).and_then(|p| p.parse().ok()).unwrap_or(0);
     let seed = number(path.split('?').next().unwrap_or_default());
+    let list = match path.split('/').nth(2).unwrap_or_default() {
+        "heroes" => "hero",
+        "logos" => "logo",
+        "icons" => "icon",
+        _ if path.contains("920x430") => "header",
+        _ => "grid",
+    };
     let cover = |i: usize| {
         let by = ["Ann", "Tide", "Old Salt", "Marlow"][i % 4];
-        json!({"id": i, "url": format!("https://cdn2.steamgriddb.com/grid/{seed}-{i}.png"),
+        json!({"id": i, "url": format!("https://cdn2.steamgriddb.com/{list}/{seed}-{i}.png"),
             "thumb": format!("https://cdn2.steamgriddb.com/thumb/{seed}-{i}.jpg"), "author": {"name": by}})
     };
     let covers: Vec<_> = (page * 50..COVERS.min((page + 1) * 50)).map(cover).collect();
@@ -86,6 +93,10 @@ fn scene(path: &str) -> Vec<u8> {
         (460, 215)
     } else if path.contains("hero") {
         (960, 310)
+    } else if path.contains("logo") {
+        (400, 160)
+    } else if path.contains("icon") {
+        (128, 128)
     } else {
         (400, 600)
     };

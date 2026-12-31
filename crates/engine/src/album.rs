@@ -1,9 +1,11 @@
 //! Gives Steam pictures for MachineCove's games, and remembers which ones, so they can be taken back.
 
+use crate::art::griddb::GridDb;
 use crate::art::picked::Shelf;
-use crate::art::{Gallery, Kind, Look, Match, Pick, Picture, give, in_steam, painted};
+use crate::art::{Gallery, Kind, Look, Match, Pick, Picture, give, in_steam, inside, painted};
+use crate::key::{self, Key};
 use crate::steam::{Steam, read_or_empty};
-use crate::web::Download;
+use crate::web::{Download, Trouble};
 use crate::{Error, Result, files};
 use machinecove_core::shortcuts::Shortcuts;
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,8 @@ pub struct Titled {
     pub app_id: u32,
     pub title: String,
     pub look: Look,
+    /// The program, which may have an icon inside.
+    pub exe: Option<PathBuf>,
 }
 
 /// Pictures that are ready to be placed.
@@ -29,14 +33,19 @@ pub struct Set {
     pictures: Vec<Picture>,
     /// The places that change. One without a new picture becomes empty.
     kinds: Vec<Kind>,
+    /// Those that are not painted.
+    found: Vec<Kind>,
     stopgap: bool,
     offline: bool,
+    /// Something could not be looked up, so a painted picture would be too early.
+    unsure: bool,
 }
 
 impl Set {
     /// Pictures that were chosen rather than looked up.
     pub fn ready(game: Titled, pictures: Vec<Picture>) -> Self {
-        Self { game, pictures, kinds: Kind::ALL.to_vec(), stopgap: false, offline: false }
+        let (kinds, found) = (Kind::ALL.to_vec(), pictures.iter().map(|p| p.kind).collect());
+        Self { game, pictures, kinds, found, stopgap: false, offline: false, unsure: false }
     }
 
     pub fn kinds(&self) -> &[Kind] {
@@ -97,11 +106,13 @@ impl Given {
 }
 
 /// What has to change for a game to look the way it should.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Needs {
     cover: bool,
     /// Every picture that comes from the store.
     rest: bool,
+    /// Places where nothing ever was. One that the user emptied is not among them.
+    gaps: Vec<Kind>,
 }
 
 /// The game with the choices that were in force when its pictures were placed, where there is no newer choice.
@@ -116,10 +127,21 @@ fn remembering(game: &Titled, given: &[Given], user: u32) -> Titled {
 }
 
 fn needs(steam: &Steam, user: u32, game: &Titled, given: &[Given]) -> Needs {
-    let Some(file) = in_steam(steam, user, game.app_id, Kind::Cover) else { return Needs { cover: true, rest: true } };
+    let never = |kind: Kind| {
+        in_steam(steam, user, game.app_id, kind).is_none()
+            && !given.iter().any(|g| g.is_for(user, game.app_id) && g.is_a(kind))
+    };
+    // Every game can have these two. Others may stay empty, which is no reason to look again.
+    let mut gaps = Vec::new();
+    if never(Kind::Hero) || never(Kind::Icon) {
+        gaps.extend(Kind::ALL.into_iter().filter(|k| *k != Kind::Cover && never(*k)));
+    }
+    let Some(file) = in_steam(steam, user, game.app_id, Kind::Cover) else {
+        return Needs { cover: true, rest: true, gaps };
+    };
     let Some(cover) = given.iter().find(|g| g.file == file && g.user == user && g.is_ours()) else {
         // The user set this one in Steam.
-        return Needs { cover: false, rest: false };
+        return Needs { cover: false, rest: false, gaps };
     };
     let mut mine = given.iter().filter(|g| g.is_for(user, game.app_id) && !g.is_a(Kind::Cover));
     let rest = cover.stopgap || mine.any(|g| !g.same_game(game));
@@ -128,16 +150,33 @@ fn needs(steam: &Steam, user: u32, game: &Titled, given: &[Given]) -> Needs {
     match pick {
         Pick::Automatic => {
             let other = !cover.same_game(game);
-            Needs { cover: changed || cover.stopgap || other, rest: rest || other }
+            Needs { cover: changed || cover.stopgap || other, rest: rest || other, gaps }
         }
-        Pick::Painted => Needs { cover: changed || cover.stopgap || cover.title != game.title, rest },
-        Pick::Picked(_) => Needs { cover: changed || cover.stopgap, rest },
+        Pick::Painted => Needs { cover: changed || cover.stopgap || cover.title != game.title, rest, gaps },
+        Pick::Picked(_) => Needs { cover: changed || cover.stopgap, rest, gaps },
     }
+}
+
+/// What has turned out to be out of reach, so that not every game has to find that out again.
+struct Reach {
+    key: Option<Key>,
+    no_internet: AtomicBool,
+    no_griddb: AtomicBool,
+    /// SteamGridDB does not take the key, which counts as having none.
+    refused: AtomicBool,
+}
+
+#[derive(Default)]
+struct LookedUp {
+    pictures: Vec<Picture>,
+    offline: bool,
+    unsure: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Album {
     record: PathBuf,
+    key: PathBuf,
     gallery: Gallery,
     shelf: Shelf,
 }
@@ -147,6 +186,7 @@ impl Album {
     pub fn new(data: &Path, cache: &Path) -> Self {
         Self {
             record: data.join("pictures.json"),
+            key: key::file(data),
             gallery: Gallery::new(cache),
             shelf: Shelf::new(&data.join("covers")),
         }
@@ -167,8 +207,44 @@ impl Album {
             }
             Some(Pick::Automatic) | None => {}
         }
-        let found = self.gallery.from_store(title, look.store.unwrap_or_default(), web).ok()?;
-        found.into_iter().find(|p| p.kind == Kind::Cover).map(|p| p.bytes)
+        let found = self.look_up(title, look.store.unwrap_or_default(), &[Kind::Cover], web, &self.reach());
+        found.pictures.into_iter().find(|p| p.kind == Kind::Cover).map(|p| p.bytes)
+    }
+
+    fn reach(&self) -> Reach {
+        let no = || AtomicBool::new(false);
+        Reach { key: key::kept_in(&self.key), no_internet: no(), no_griddb: no(), refused: no() }
+    }
+
+    /// The store's pictures, and what is missing of the wanted ones from SteamGridDB.
+    fn look_up(&self, title: &str, game: Match, wanted: &[Kind], web: &dyn Download, reach: &Reach) -> LookedUp {
+        let is = |flag: &AtomicBool| flag.load(Ordering::Relaxed);
+        let mut out = LookedUp::default();
+        // Once something has turned out to be out of reach, only what is already here is used.
+        let store = if is(&reach.no_internet) { &Nowhere } else { web };
+        match self.gallery.from_store(title, game, store) {
+            Ok(found) => out.pictures = found,
+            Err(_) => {
+                reach.no_internet.store(true, Ordering::Relaxed);
+                (out.offline, out.unsure) = (true, true);
+                return out;
+            }
+        }
+        let missing: Vec<Kind> =
+            wanted.iter().copied().filter(|k| !out.pictures.iter().any(|p| p.kind == *k)).collect();
+        let web = if is(&reach.no_griddb) || is(&reach.no_internet) { &Nowhere } else { web };
+        let db = reach.key.as_ref().filter(|_| !is(&reach.refused)).map(|key| GridDb { web, key });
+        let more = self.gallery.from_griddb(title, game, &missing, db.as_ref());
+        out.pictures.extend(more.pictures);
+        match more.trouble {
+            None => {}
+            Some(Trouble::Refused) => reach.refused.store(true, Ordering::Relaxed),
+            Some(_) => {
+                reach.no_griddb.store(true, Ordering::Relaxed);
+                out.unsure = true;
+            }
+        }
+        out
     }
 
     pub fn standing(&self, steam: &Steam, user: u32, app_id: u32) -> Standing {
@@ -217,7 +293,7 @@ impl Album {
         let given = self.load().unwrap_or_default();
         let wants = |game: &Titled| {
             let needs = needs(steam, user, game, &given);
-            needs.cover || needs.rest
+            needs.cover || needs.rest || !needs.gaps.is_empty()
         };
         games.iter().map(|g| remembering(g, &given, user)).filter(wants).collect()
     }
@@ -233,25 +309,25 @@ impl Album {
     ) -> Vec<Set> {
         let wanting = self.wanting(steam, user, games);
         let given = self.load().unwrap_or_default();
-        let (next, offline, found) = (AtomicUsize::new(0), AtomicBool::new(false), Mutex::new(Vec::new()));
+        let (next, reach, found) = (AtomicUsize::new(0), self.reach(), Mutex::new(Vec::new()));
         std::thread::scope(|scope| {
             for _ in 0..AT_ONCE.min(wanting.len()) {
                 scope.spawn(|| {
                     while let Some(game) = wanting.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let needs = needs(steam, user, game, &given);
-                        let mut set = self.set_for(game, needs, web, &offline);
+                        let mut set = self.set_for(game, &needs, web, &reach);
                         let now = in_steam(steam, user, game.app_id, Kind::Cover);
                         let now = given.iter().find(|g| Some(&g.file) == now.as_ref() && g.user == user);
                         let picks = |g: &Given| g.cover.clone().unwrap_or_default();
                         let same = |g: &&Given| picks(g) == game.look.cover.clone().unwrap_or_default();
                         if let Some(g) = now.filter(same) {
-                            // The same stopgap again would change nothing.
-                            if g.stopgap && set.stopgap && g.same_game(game) && g.title == game.title {
-                                set.kinds.clear();
-                            }
+                            let still = g.stopgap && set.stopgap && g.same_game(game) && g.title == game.title;
                             // Until the store answers, its older pictures are better than painted ones.
-                            if !g.stopgap && set.offline {
+                            if (still && set.unsure) || (!g.stopgap && set.offline) {
                                 set.kinds.clear();
+                            } else if still {
+                                // The same stopgap again would change nothing.
+                                self.keep_news(&mut set, steam, user, &given);
                             }
                         }
                         if let Ok(mut found) = found.lock() {
@@ -265,29 +341,48 @@ impl Album {
         found.into_inner().unwrap_or_default()
     }
 
-    fn set_for(&self, game: &Titled, needs: Needs, web: &dyn Download, offline: &AtomicBool) -> Set {
+    /// Leaves only the places that get something they do not have yet. A painted picture replaces nothing.
+    fn keep_news(&self, set: &mut Set, steam: &Steam, user: u32, given: &[Given]) {
+        let id = set.game.app_id;
+        let (pictures, found) = (&set.pictures, &set.found);
+        set.kinds.retain(|kind| {
+            let Some(new) = pictures.iter().find(|p| p.kind == *kind) else { return false };
+            match given.iter().find(|g| g.is_for(user, id) && g.is_a(*kind)) {
+                Some(old) => found.contains(kind) && old.is_ours() && old.sha256 != hash(&new.bytes),
+                None => in_steam(steam, user, id, *kind).is_none(),
+            }
+        });
+        set.pictures.retain(|p| set.kinds.contains(&p.kind));
+    }
+
+    fn set_for(&self, game: &Titled, needs: &Needs, web: &dyn Download, reach: &Reach) -> Set {
         let picked = match &game.look.cover {
             Some(Pick::Painted) => painted::picture(&game.title, Kind::Cover).ok(),
             Some(Pick::Picked(name)) => self.shelf.read(name),
             Some(Pick::Automatic) | None => None,
         };
-        let mut set = Set { game: game.clone(), pictures: vec![], kinds: vec![], stopgap: false, offline: false };
-        if needs.rest || picked.is_none() {
-            // Once the internet has turned out to be missing, only what is already here is used.
-            let nothing = Nowhere;
-            let web = if offline.load(Ordering::Relaxed) { &nothing } else { web };
+        let mut set = Set::ready(game.clone(), vec![]);
+        set.kinds.clear();
+        if needs.rest || !needs.gaps.is_empty() || picked.is_none() {
             let store = game.look.store.unwrap_or_default();
-            let found = self.gallery.from_store(&game.title, store, web).unwrap_or_else(|_| {
-                offline.store(true, Ordering::Relaxed);
-                set.offline = true;
-                Vec::new()
-            });
-            let has_cover = found.iter().any(|p| p.kind == Kind::Cover);
-            set.stopgap = set.offline || (picked.is_none() && !has_cover && store == Match::Automatic);
-            set.pictures = Gallery::or_painted(found, &game.title);
+            let icon = game.exe.as_deref().and_then(inside::icon).map(|bytes| Picture { kind: Kind::Icon, bytes });
+            let wanted: Vec<Kind> = Kind::ALL.into_iter().filter(|k| *k != Kind::Icon || icon.is_none()).collect();
+            let mut looked_up = self.look_up(&game.title, store, &wanted, web, reach);
+            looked_up.pictures.extend(icon);
+            (set.offline, set.unsure) = (looked_up.offline, looked_up.unsure);
+            set.found = looked_up.pictures.iter().map(|p| p.kind).collect();
+            let has_cover = picked.is_some() || set.found.contains(&Kind::Cover);
+            set.stopgap = set.offline || (!has_cover && (set.unsure || store == Match::Automatic));
+            set.pictures = Gallery::or_painted(looked_up.pictures, &game.title);
+            // A painted banner would stay, because only a stopgap cover makes MachineCove look again.
+            if set.unsure && (!set.stopgap || !(needs.cover || needs.rest)) {
+                set.pictures.retain(|p| p.kind == Kind::Cover || set.found.contains(&p.kind));
+            }
         }
-        // Without an answer from the store, a picked cover comes alone.
-        if needs.rest && !(set.offline && picked.is_some()) {
+        if !needs.rest {
+            set.kinds.clone_from(&needs.gaps);
+        } else if !(set.offline && picked.is_some()) {
+            // Without an answer from the store, a picked cover comes alone.
             set.kinds = Kind::ALL.to_vec();
         }
         if let Some(bytes) = picked {

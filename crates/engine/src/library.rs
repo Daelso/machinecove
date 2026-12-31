@@ -56,6 +56,9 @@ pub struct Written {
     pub exe: String,
     pub start_dir: String,
     pub launch_options: String,
+    /// The icon's file. Empty if it was written by a version that did not have icons yet.
+    #[serde(default)]
+    pub icon: String,
 }
 
 impl Library {

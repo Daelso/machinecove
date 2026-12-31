@@ -59,11 +59,11 @@ pub struct Keyring {
 
 impl Keyring {
     pub fn new(data: &Path, home: &Path) -> Self {
-        Self { kept: data.join("steamgriddb.key"), home: home.to_path_buf() }
+        Self { kept: file(data), home: home.to_path_buf() }
     }
 
     pub fn key(&self) -> Option<Key> {
-        Key::parse(&short(&self.kept)?)
+        kept_in(&self.kept)
     }
 
     fn dropped(&self) -> Option<PathBuf> {
@@ -97,6 +97,15 @@ impl Keyring {
     pub fn forget(&self) -> Result<()> {
         files::put_back(&self.kept, None)
     }
+}
+
+/// Where MachineCove keeps the key among its own files.
+pub(crate) fn file(data: &Path) -> PathBuf {
+    data.join("steamgriddb.key")
+}
+
+pub(crate) fn kept_in(file: &Path) -> Option<Key> {
+    Key::parse(&short(file)?)
 }
 
 /// A small ordinary file's contents.
