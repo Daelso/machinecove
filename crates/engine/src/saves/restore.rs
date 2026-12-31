@@ -37,6 +37,9 @@ pub struct Job<'a> {
     pub own_spot: &'a Spot,
     /// The folder for journals.
     pub journals: &'a Path,
+    /// The places that the user was shown and wants to have restored. A backup may come from anywhere, so what it
+    /// says about itself is not enough.
+    pub agreed: &'a [Place],
     pub playing: &'a dyn Fn() -> Playing,
     pub free: &'a dyn Fn(&Path) -> Result<u64>,
     pub now: SystemTime,
@@ -192,6 +195,10 @@ pub fn restore(job: &Job, backup: &Path, watch: &dyn Watch) -> Result<Restored> 
     if details.app_id != job.app_id {
         return Err(Error::at(backup, "this backup belongs to another game"));
     }
+    let places = |all: &[Place]| all.iter().cloned().collect::<BTreeSet<_>>();
+    if places(&details.places) != places(job.agreed) {
+        return Err(Error::at(backup, "this backup is for other folders than the ones shown, so nothing was changed"));
+    }
     let trees = open_for(job, &details)?;
     let landing = Landing::find(&trees, &details)?;
     let haul = trees.collect(&details.places, watch)?;
@@ -252,6 +259,27 @@ pub fn restore(job: &Job, backup: &Path, watch: &dyn Watch) -> Result<Restored> 
         Ok(Settled::Finished { found }) => Restored { safety, found, is_clean: true },
         _ => Restored { safety, found: None, is_clean: false },
     })
+}
+
+/// The restores that did not come to their end: the game's number and title, and the backups they still need.
+pub(super) fn open_ones(journals: &Path) -> Result<Vec<(u32, String, Vec<PathBuf>)>> {
+    let entries = match fs::read_dir(journals) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other.map_err(|e| Error::at(journals, in_words(&e)))?,
+    };
+    let mut all = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().into_string().unwrap_or_default();
+        let Some(app_id) = name.strip_suffix(".json").and_then(|n| n.parse().ok()) else { continue };
+        // One that cannot be read counts too: its game must be left alone.
+        let journal = fs::read(entry.path()).ok().and_then(|b| serde_json::from_slice::<Journal>(&b).ok());
+        all.push(match journal {
+            Some(j) => (app_id, j.title, std::iter::once(j.backup).chain(j.safety).collect()),
+            None => (app_id, String::new(), Vec::new()),
+        });
+    }
+    all.sort();
+    Ok(all)
 }
 
 /// Looks after a restore of this game that did not come to its end.
