@@ -212,7 +212,7 @@ pub fn is_safe_path(path: &str) -> bool {
 
 const USER: &str = "users/steamuser";
 
-/// Folders that many programs share, the longer ones first. A place has to say more than that.
+/// Folders that many programs share. A place has to say more than that.
 const SHARED: [&str; 11] = [
     "users/steamuser/AppData/Roaming",
     "users/steamuser/AppData/LocalLow",
@@ -246,20 +246,21 @@ pub fn place_from_list(raw: &str) -> Option<Place> {
     if !is_safe_path(&path) || rest.contains(['<', '>']) {
         return None;
     }
-    let own: Vec<&str> = parts(&path).collect();
-    let shared = match root {
-        Root::Game => 0,
-        Root::Proton => SHARED.iter().find_map(|s| {
-            let shared: Vec<&str> = parts(s).collect();
-            let same = own.len() >= shared.len() && own.iter().zip(&shared).all(|(a, b)| a.eq_ignore_ascii_case(b));
-            same.then_some(shared.len())
-        })?,
-    };
-    let is_clear = own.get(shared).is_some_and(|first| Part::read(first).says_something());
-    let place = Place { root, path, kind: Kind::Pattern };
-    // `App*` means a shared folder as well, only not in so many words.
-    let is_shared = root == Root::Proton && SHARED.iter().any(|s| place.covers(s));
-    (is_clear && !is_shared).then_some(place)
+    let own: Vec<String> = parts(&path).map(str::to_lowercase).collect();
+    let own: Vec<Part> = own.iter().map(|p| Part::read(p)).collect();
+    let mut shared = 0;
+    for folder in SHARED.iter().filter(|_| root == Root::Proton) {
+        let names: Vec<String> = parts(folder).map(str::to_lowercase).collect();
+        let same = own.iter().zip(&names).take_while(|(part, name)| part.fits(name));
+        // `Sav*/x` means a shared folder too, only not in so many words.
+        if same.clone().any(|(part, _)| !part.is_plain()) {
+            return None;
+        }
+        if same.count() == names.len() {
+            shared = shared.max(names.len());
+        }
+    }
+    own.get(shared)?.says_something().then_some(Place { root, path, kind: Kind::Pattern })
 }
 
 /// One game of the list.
