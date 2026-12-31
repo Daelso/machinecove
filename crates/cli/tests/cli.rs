@@ -124,6 +124,39 @@ fn installers_from_gog_are_listed_and_explained() {
 }
 
 #[test]
+fn what_is_left_of_installs_is_explained() {
+    let demo = Demo::new();
+    let games = demo.dir.path().join("Games");
+    let data = demo.dir.path().join("home/.local/share/machinecove");
+    demo.ok(&["scan", "Games", "--explain"]);
+    assert!(!data.exists(), "a scan makes nothing");
+
+    let id = "0123456789abcdef0123456789abcdef";
+    let file = format!(r#"{{ "path": "gone.dat", "size": 5, "sha256": "{}" }}"#, "0".repeat(64));
+    let record = format!(
+        r#"{{ "format": 1, "id": "{id}", "number": 1, "state": "placing", "root": "{}", "name": "Cave",
+            "title": "Cave", "language": "en-US", "products": [], "files": [{file}], "installers": [] }}"#,
+        games.display()
+    );
+    write(data.join(format!("installs/{id}.json")), record).unwrap();
+    write(data.join("installs/broken.json"), "{").unwrap();
+    write(data.join("installs/newer.json"), r#"{ "format": 9 }"#).unwrap();
+    write(games.join("Cave/cave.exe"), FakeExe::gui().build()).unwrap();
+    write(games.join(".machinecove-install-7f/cave.exe"), FakeExe::gui().build()).unwrap();
+
+    let plain = demo.ok(&["scan", "Games", "--settle", "0"]);
+    let cave = plain.lines().find(|l| l.contains("Cave")).unwrap().trim();
+    assert!(cave.starts_with("interrupted ") && cave.ends_with("installing it did not come to its end"), "{plain}");
+    assert!(!plain.contains("damaged") && !plain.contains("newer") && !plain.contains(".machinecove"), "{plain}");
+    let full = demo.ok(&["scan", "Games", "--settle", "0", "--explain"]);
+    let has = |start: &str, end: &str| full.lines().any(|l| l.contains(start) && l.contains(end));
+    assert!(has("installs/broken.json", "damaged") && has("installs/newer.json", "newer version"), "{full}");
+    assert!(has(".machinecove-install-7f", "no record says so"), "{full}");
+    let plan = demo.ok(&["apply", "Games", "--dry-run", "--settle", "0", "--include-uncertain"]);
+    assert!(plan.contains("  Cave: installing was interrupted") && !plan.contains("+ add Cave"), "{plan}");
+}
+
+#[test]
 fn dry_run_says_what_would_change_and_writes_nothing() {
     let demo = Demo::new();
     let before = snapshot(demo.dir.path());

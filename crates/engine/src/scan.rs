@@ -1,10 +1,11 @@
 //! Walks game folders. Only names, sizes and .exe headers are read; nothing is run or changed.
 
-use crate::files::is_recent;
+use crate::files::{is_changed_since, is_recent};
 use crate::gog::{Gog, is_notes};
-use crate::installs::WORK_FOLDER;
 use crate::installs::read::Memory;
+use crate::installs::{Unsettled, WORK_FOLDER};
 use crate::library::GogStart;
+use crate::noted::{Note, Noted, Unclear};
 use crate::offer::{Aside, Offer};
 use crate::{Error, Result, offer};
 use machinecove_core::detect::{Detection, ExeFacts, FolderFacts, Program, Verdict, detect};
@@ -12,7 +13,7 @@ use machinecove_core::gog::Notes;
 use machinecove_core::pe;
 use machinecove_core::title::{Title, choose, from_gog};
 use std::collections::{BTreeSet, VecDeque};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,20 +32,23 @@ pub struct ScanOptions {
     pub settle: Duration,
     /// The installers that were read before. Whoever scans more than once keeps it.
     pub installers: Arc<Memory>,
+    /// What MachineCove noted about its own installs.
+    pub noted: Noted,
 }
 
 impl Default for ScanOptions {
     fn default() -> Self {
-        Self { settle: Duration::from_secs(60), installers: Arc::default() }
+        Self { settle: Duration::from_secs(60), installers: Arc::default(), noted: Noted::default() }
     }
 }
 
 impl ScanOptions {
     /// What the window, the errand and the command line all scan with, or their plans would differ.
     ///
-    /// The folder is the one for MachineCove's own files. What installing leaves in it will count here.
-    pub fn usual(_data: &Path) -> Self {
-        Self::default()
+    /// The folder is the one for MachineCove's own files. What it says about installs may change at any time, so this is
+    /// asked anew for every scan.
+    pub fn usual(data: &Path) -> Self {
+        Self { noted: Noted::read(data), ..Self::default() }
     }
 }
 
@@ -66,6 +70,8 @@ pub struct Found {
     pub by_gog: Option<GogStart>,
     /// Set if this is no game, but one of GOG's installers. Then `place` is the installer itself.
     pub installer: Option<Offer>,
+    /// Set if the user has something to decide about how this was installed.
+    pub install: Option<Unsettled>,
 }
 
 #[derive(Debug, Clone)]
@@ -84,19 +90,20 @@ pub fn scan(roots: &[PathBuf], options: &ScanOptions) -> Vec<ScanResult> {
         .map(|root| {
             let root = std::path::absolute(root).unwrap_or_else(|_| root.clone());
             match scan_root(&root, options) {
-                Ok(games) => ScanResult { root, games, problem: None, asides: Vec::new() },
+                Ok((games, asides)) => ScanResult { root, games, problem: None, asides },
                 Err(e) => ScanResult { root, games: Vec::new(), problem: Some(e.to_string()), asides: Vec::new() },
             }
         })
         .collect();
-    offer::relate(&mut results);
+    offer::relate(&mut results, &options.noted);
     results
 }
 
-fn scan_root(root: &Path, options: &ScanOptions) -> Result<Vec<Found>> {
-    let mut places = Vec::new();
+fn scan_root(root: &Path, options: &ScanOptions) -> Result<(Vec<Found>, Vec<Aside>)> {
+    let (mut places, mut asides) = (Vec::new(), Vec::new());
     for entry in fs::read_dir(root).map_err(|e| Error::at(root, e))?.flatten() {
         let path = entry.path();
+        asides.extend(options.noted.stranger(&path));
         if is_system_folder(&path) {
             continue;
         }
@@ -107,7 +114,8 @@ fn scan_root(root: &Path, options: &ScanOptions) -> Result<Vec<Found>> {
     }
     let mut games: Vec<Found> = in_parallel(&places, |place| look_at(place, options)).into_iter().flatten().collect();
     games.sort_by_cached_key(|g| (g.title.text.to_lowercase(), g.place.clone()));
-    Ok(games)
+    asides.sort_by(|a, b| a.place.cmp(&b.place));
+    Ok((games, asides))
 }
 
 fn look_at(place: &Path, options: &ScanOptions) -> Vec<Found> {
@@ -128,9 +136,12 @@ pub fn judge(place: &Path, title: &str) -> Found {
 }
 
 fn loose_program(path: &Path, options: &ScanOptions) -> Vec<Found> {
+    // It may be a link into a game, or somebody chose a game's own folder as the games folder.
+    let note = options.noted.around(path).itself();
     let listing = Listing {
         programs: vec![path.to_path_buf()],
-        changed: path.metadata().is_ok_and(|m| is_recent(&m, options.settle)).then(|| name_of(path)),
+        changed: path.metadata().is_ok_and(|m| is_fresh(&m, options, note)).then(|| name_of(path)),
+        unclear: note.unclear.cloned(),
         ..Listing::default()
     };
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -143,7 +154,9 @@ fn loose_program(path: &Path, options: &ScanOptions) -> Vec<Found> {
 
 /// The games inside a folder such as "Puzzle Games", or `None` if the folder is itself a game.
 fn group_members(place: &Path, listing: &Listing, options: &ScanOptions) -> Option<Vec<Found>> {
-    if listing.has_game_files_on_top {
+    // An interrupted game may have lost the files that would show it is one.
+    let is_unclear = options.noted.around(place).itself().unclear.is_some_and(|u| u.verdict.is_some());
+    if listing.has_game_files_on_top || is_unclear {
         return None;
     }
     let children: BTreeSet<PathBuf> = listing
@@ -168,10 +181,20 @@ fn group_members(place: &Path, listing: &Listing, options: &ScanOptions) -> Opti
         .iter()
         .map(|(_, found)| found)
         .filter(|m| !is_part_of_a_game(&m.place))
-        .filter(|m| matches!(m.detection.verdict, Verdict::Sure | Verdict::StillCopying(_)))
+        .filter(|m| m.detection.verdict == Verdict::Sure || must_wait(&m.detection.verdict))
         .count();
     let all = || members.into_iter().flat_map(|(listing, found)| listing.with_installers(found, options)).collect();
     (clear_games >= 2).then(all)
+}
+
+/// Whether this is a game that nothing may be done with for now. What the user chose for it has to wait too.
+pub(crate) fn must_wait(verdict: &Verdict) -> bool {
+    matches!(verdict, Verdict::StillCopying(_) | Verdict::Installing | Verdict::Interrupted)
+}
+
+/// Whether something changed so recently that it may still be copying. What an install wrote is complete.
+fn is_fresh(about: &Metadata, options: &ScanOptions, note: Note) -> bool {
+    is_recent(about, options.settle) && note.finished.is_none_or(|end| is_changed_since(about, end))
 }
 
 fn is_part_of_a_game(path: &Path) -> bool {
@@ -192,6 +215,8 @@ struct Listing {
     /// Names of the files on top that may be GOG's notes.
     notes: Vec<String>,
     gog: Gog,
+    /// The folder, or one in it, has something open about its install.
+    unclear: Option<Unclear>,
 }
 
 impl Listing {
@@ -210,11 +235,17 @@ impl Listing {
     /// Lists a game folder, nearest files first, within fixed limits.
     fn walk(place: &Path, options: &ScanOptions) -> Self {
         let mut out = Self::default();
-        let mut queue = VecDeque::from([(place.to_path_buf(), 0)]);
+        let noted = options.noted.around(place);
+        let mut queue = VecDeque::from([(place.to_path_buf(), 0, noted.itself())]);
         let mut seen = 0;
-        while let Some((dir, depth)) = queue.pop_front() {
-            if out.changed.is_none() && dir.metadata().is_ok_and(|m| is_recent(&m, options.settle)) {
+        while let Some((dir, depth, note)) = queue.pop_front() {
+            if out.changed.is_none() && dir.metadata().is_ok_and(|m| is_fresh(&m, options, note)) {
                 out.changed = Some(name_of(&dir));
+            }
+            if let Some(unclear) = note.unclear
+                && out.unclear.as_ref().is_none_or(|known| known.verdict.is_none() && unclear.verdict.is_some())
+            {
+                out.unclear = Some(unclear.clone());
             }
             let Ok(entries) = fs::read_dir(&dir) else {
                 out.incomplete = true;
@@ -239,11 +270,12 @@ impl Listing {
                 }
                 if kind.is_dir() {
                     if depth < MAX_DEPTH {
-                        queue.push_back((path, depth + 1));
+                        let note = noted.inside(&path, note);
+                        queue.push_back((path, depth + 1, note));
                     }
                 } else if kind.is_file() {
                     if is_exe(&path) {
-                        if out.changed.is_none() && entry.metadata().is_ok_and(|m| is_recent(&m, options.settle)) {
+                        if out.changed.is_none() && entry.metadata().is_ok_and(|m| is_fresh(&m, options, note)) {
                             out.changed = Some(name_of(&path));
                         }
                         out.programs.push(path);
@@ -323,7 +355,12 @@ impl Listing {
             incomplete_listing: self.incomplete || self.programs.len() > MAX_PROGRAMS,
             named: named.map(|start| slashed(&start.exe)),
         };
-        let mut detection = detect(&facts);
+        let unclear = self.unclear.as_ref();
+        let mut detection = match unclear.and_then(|unclear| unclear.verdict.clone()) {
+            // As for a game that is still copying, nothing in it may be started.
+            Some(verdict) => Detection { verdict, ranked: Vec::new() },
+            None => detect(&facts),
+        };
         let best = detection.ranked.first().and_then(|best| {
             let at = facts.exes.iter().position(|e| e.path == best.path)?;
             Some((facts.exes.get(at)?, *programs.get(at)?))
@@ -353,6 +390,7 @@ impl Listing {
             gog: self.gog.notes.clone(),
             by_gog,
             installer: None,
+            install: unclear.and_then(|unclear| unclear.install.clone()),
         }
     }
 }

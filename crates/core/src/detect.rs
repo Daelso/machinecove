@@ -44,6 +44,10 @@ pub enum Verdict {
     Check(String),
     NeedsInstalling,
     StillCopying(String),
+    /// Another copy of MachineCove is installing it right now.
+    Installing,
+    /// MachineCove did not finish installing it. The user has to decide what becomes of the folder.
+    Interrupted,
     /// Out of scope (an emulator or a recompiled port), with the reason.
     Skipped(String),
     NoProgram,

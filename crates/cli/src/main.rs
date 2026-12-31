@@ -183,9 +183,13 @@ fn run_errand(words: &[String], on_desktop: bool) -> Result<()> {
     if on_desktop { errand::run_on_desktop(&errand) } else { errand::run(&errand) }
 }
 
-fn scan_folders(folders: &Folders) -> Result<Vec<ScanResult>> {
+fn scan_options(folders: &Folders) -> Result<ScanOptions> {
     let usual = ScanOptions::usual(&here::data_folder()?);
-    let results = scan(&folders.folders, &ScanOptions { settle: Duration::from_secs(folders.settle), ..usual });
+    Ok(ScanOptions { settle: Duration::from_secs(folders.settle), ..usual })
+}
+
+fn scan_folders(folders: &Folders, options: &ScanOptions) -> Result<Vec<ScanResult>> {
+    let results = scan(&folders.folders, options);
     if let [only] = results.as_slice()
         && let Some(problem) = &only.problem
     {
@@ -195,7 +199,8 @@ fn scan_folders(folders: &Folders) -> Result<Vec<ScanResult>> {
 }
 
 fn run_scan(folders: &Folders, explain: bool) -> Result<()> {
-    for result in scan_folders(folders)? {
+    let options = scan_options(folders)?;
+    for result in scan_folders(folders, &options)? {
         say!("{}", result.root.display());
         if let Some(problem) = &result.problem {
             say!("  could not be read: {problem}");
@@ -220,6 +225,14 @@ fn run_scan(folders: &Folders, explain: bool) -> Result<()> {
         say!("");
         say!("  {ready} ready, {} other", result.games.len() - ready);
     }
+    let problems = options.noted.problems();
+    if explain && !problems.is_empty() {
+        say!("");
+        say!("What MachineCove noted about installs");
+        for problem in problems {
+            say!("  {problem}");
+        }
+    }
     Ok(())
 }
 
@@ -229,6 +242,8 @@ fn print_game(game: &Found, width: usize, explain: bool) {
         Verdict::Check(why) => ("check", why.clone()),
         Verdict::NeedsInstalling => ("needs installing", "only an installer was found".into()),
         Verdict::StillCopying(file) => ("still copying", file.clone()),
+        Verdict::Installing => ("installing", "MachineCove is at work in another window".into()),
+        Verdict::Interrupted => ("interrupted", "installing it did not come to its end".into()),
         Verdict::Skipped(why) => ("skipped", why.clone()),
         Verdict::NoProgram => ("no game", "no Windows game found here".into()),
     };
@@ -332,7 +347,7 @@ fn run_apply(folders: &Folders, choices: &Choices, dry_run: bool, yes: bool) -> 
         exclude: choices.exclude.clone(),
         ..Options::default()
     };
-    let scans = scan_folders(folders)?;
+    let scans = scan_folders(folders, &scan_options(folders)?)?;
     let plan = cove.preview(&scans, &options)?;
     let covers = cove.wanting(&plan).len();
     if dry_run {

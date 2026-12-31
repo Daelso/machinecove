@@ -3,9 +3,10 @@
 //! A dry run prints a [`Plan`]; a real apply writes the same plan. Neither decides anything itself.
 
 use crate::art::{self, Look};
+use crate::installs::Unsettled;
 use crate::library::{Game, GogStart, Library, Written};
 use crate::offer::Offer;
-use crate::scan::{Found, ScanResult};
+use crate::scan::{Found, ScanResult, must_wait};
 use crate::steam::{Steam, Tool, read_or_empty, resolve_tool};
 use crate::{Error, Result};
 use machinecove_core::appid;
@@ -96,6 +97,8 @@ pub struct Listed {
     pub status: Status,
     /// Whether this plan adds it, takes it over or already manages it.
     pub included: bool,
+    /// What the user has to decide about how it was installed, if anything.
+    pub install: Option<Unsettled>,
 }
 
 impl Default for Options {
@@ -302,7 +305,8 @@ impl Planner<'_> {
         let choice = choice.and_then(|c| c.tool.clone());
         let tool = known.and_then(|g| g.tool_edit.clone()).or(choice).unwrap_or_else(|| self.default_tool.clone());
         let (place, programs) = (found.place.clone(), found.programs.clone());
-        self.games.push(Listed { place, title: title.into(), exe, tool, launch, programs, status, included });
+        let install = found.install.clone();
+        self.games.push(Listed { place, title: title.into(), exe, tool, launch, programs, status, included, install });
     }
 
     /// The options a game will have after this plan. Asked before the plan touches its shortcut.
@@ -340,6 +344,7 @@ impl Planner<'_> {
             programs: Vec::new(),
             status: Status::Installer(Box::new(offer.clone())),
             included: false,
+            install: None,
         });
     }
 
@@ -362,7 +367,7 @@ impl Planner<'_> {
         if let Some(exe) = choice.exe.as_ref().filter(|e| e.is_file()) {
             found.exe_size = exe.metadata().map_or(0, |m| m.len());
             found.exe = Some(exe.clone());
-            if !matches!(found.detection.verdict, Verdict::StillCopying(_)) {
+            if !must_wait(&found.detection.verdict) {
                 found.detection.verdict = Verdict::Sure;
             }
         }
@@ -384,11 +389,14 @@ impl Planner<'_> {
             return self.refresh(at, found, choice.include);
         }
         if let Some(shortcut) = self.made_by_hand(found) {
-            let wanted = match &self.options.take_over {
+            // Nothing is done with a game that may not be complete, not even what the user chose before.
+            let is_unclear = matches!(found.detection.verdict, Verdict::Installing | Verdict::Interrupted);
+            let is_chosen = match &self.options.take_over {
                 TakeOver::None => false,
                 TakeOver::All => true,
                 TakeOver::Only(ids) => ids.contains(&shortcut.app_id),
             } || choice.include == Some(true);
+            let wanted = is_chosen && !is_unclear;
             self.list(found, &shortcut.name, Status::ByHand(shortcut.app_id), wanted);
             return self.offer_take_over(&shortcut, found, wanted, &choice);
         }
@@ -467,7 +475,7 @@ impl Planner<'_> {
             return Ok(());
         }
         let game_id = game.app_id;
-        if let Verdict::StillCopying(_) = found.detection.verdict {
+        if must_wait(&found.detection.verdict) {
             self.explain_skip(&title, &found.detection.verdict);
             let in_steam = self.shortcuts.find(game_id).is_some();
             let why = not_ready(&found.detection.verdict).unwrap_or_default();
@@ -779,6 +787,8 @@ impl Planner<'_> {
             Verdict::Check(why) => format!("not added until you check it: {why}"),
             Verdict::NeedsInstalling => "needs installing: only an installer was found".into(),
             Verdict::StillCopying(file) => format!("still copying ({file}); scan again when it has finished"),
+            Verdict::Installing => "MachineCove is installing it in another window".into(),
+            Verdict::Interrupted => "installing was interrupted, so it is left alone until you decide about it".into(),
             Verdict::Skipped(why) => format!("skipped: {why}"),
             Verdict::NoProgram => "no Windows game found here".into(),
         };
@@ -791,6 +801,8 @@ fn not_ready(verdict: &Verdict) -> Option<String> {
     match verdict {
         Verdict::NeedsInstalling => Some("Needs installing first: only an installer was found".into()),
         Verdict::StillCopying(_) => Some("Still copying".into()),
+        Verdict::Installing => Some("Installing".into()),
+        Verdict::Interrupted => Some("Installing was interrupted".into()),
         _ => None,
     }
 }

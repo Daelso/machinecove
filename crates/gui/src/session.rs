@@ -12,6 +12,7 @@ use machinecove_engine::control::{LinuxSteam, Mode};
 use machinecove_engine::cove::{self, Cove, Dressed};
 use machinecove_engine::errand::{self, Errand};
 use machinecove_engine::here;
+use machinecove_engine::installs::Case;
 use machinecove_engine::installs::read::Memory;
 use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
@@ -221,7 +222,7 @@ impl Session {
             loop {
                 let ask = match receive.recv_timeout(LOOK_AGAIN) {
                     Ok(ask) => ask,
-                    Err(RecvTimeoutError::Timeout) if core.is_copying() => Ask::LookAgain,
+                    Err(RecvTimeoutError::Timeout) if will_change(&core.scans) => Ask::LookAgain,
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
@@ -352,11 +353,6 @@ impl Core {
     fn look(&mut self) {
         let options = ScanOptions { installers: self.installers.clone(), ..ScanOptions::usual(&self.data) };
         self.scans = scan(&self.settings.folders, &options);
-    }
-
-    fn is_copying(&self) -> bool {
-        let mut games = self.scans.iter().flat_map(|s| &s.games);
-        games.any(|g| matches!(g.detection.verdict, Verdict::StillCopying(_)))
     }
 
     fn steam(&mut self) -> Result<Steam> {
@@ -891,6 +887,12 @@ fn update(news: &dyn Fn(News)) -> Result<()> {
     Ok(())
 }
 
+/// Whether something in the folders is still on its way, so that it is worth looking again without being asked.
+fn will_change(scans: &[ScanResult]) -> bool {
+    let mut games = scans.iter().flat_map(|s| &s.games);
+    games.any(|g| matches!(g.detection.verdict, Verdict::StillCopying(_) | Verdict::Installing))
+}
+
 fn entries(
     plan: &Plan,
     shortcuts: &[machinecove_core::shortcuts::Shortcut],
@@ -922,6 +924,10 @@ fn entries(
                 Status::Removed => (State::Declined, "You removed this one in Steam".into()),
                 Status::NotReady(why) => (State::NotReady, why.clone()),
                 Status::InSteam(_) if !g.included => (State::Managed, "Will be taken out of Steam".into()),
+                // It stays in Steam, but it may not start.
+                Status::InSteam(_) if matches!(&g.install, Some(i) if matches!(i.what, Case::Interrupted { .. })) => {
+                    (State::Managed, "Installing was interrupted".into())
+                }
                 Status::InSteam(_) => (State::Managed, format!("Starts {file} with {tool}")),
                 Status::ByHand(_) => (State::Theirs, "You added this one to Steam yourself".into()),
                 Status::Installer(offer) => (State::NotReady, offer.to_string()),
@@ -1035,7 +1041,7 @@ mod tests {
     use super::*;
     use machinecove_engine::plan::{Options, plan};
     use machinecove_testkit::setup::FakeSetup;
-    use machinecove_testkit::{FakeSteam, RECENT_USER};
+    use machinecove_testkit::{FakeExe, FakeSteam, RECENT_USER, write};
 
     #[test]
     fn an_installer_is_a_tile_that_cannot_be_ticked_and_asks_nobody_for_a_cover() {
@@ -1054,5 +1060,51 @@ mod tests {
         assert_eq!(entry.about, "Ready to install, version 1.0");
         assert!(entry.state.is_above() && !entry.state.can_tick() && !entry.ticked);
         assert_eq!(entry.source, Source::None);
+    }
+
+    /// The only record of an install, for a game in `place` that lost a file.
+    fn note_interrupted(data: &Path, place: &Path) {
+        let id = "0123456789abcdef0123456789abcdef";
+        let (root, name) = (place.parent().unwrap().display(), name(place));
+        let file = format!(r#"{{ "path": "gone.dat", "size": 5, "sha256": "{}" }}"#, "0".repeat(64));
+        let record = format!(
+            r#"{{ "format": 1, "id": "{id}", "number": 1, "state": "placing", "root": "{root}", "name": "{name}",
+                "title": "{name}", "language": "en-US", "products": [], "files": [{file}], "installers": [] }}"#
+        );
+        write(data.join(format!("installs/{id}.json")), record).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_install_says_so_above_and_below_the_waterline() {
+        let dir = tempfile::tempdir().unwrap();
+        let (games, data) = (dir.path().join("Games"), dir.path().join("data"));
+        let place = games.join("Dark Cave");
+        write(place.join("play.exe"), FakeExe::gui().product("Dark Cave").build()).unwrap();
+        let fake = FakeSteam::create(&dir.path().join("Steam")).unwrap();
+        let steam = Steam::open(&fake.root).unwrap();
+        let look =
+            || scan(std::slice::from_ref(&games), &ScanOptions { settle: Duration::ZERO, ..ScanOptions::usual(&data) });
+        let planned = |library: &Library| plan(&steam, RECENT_USER, library, &look(), &Options::default()).unwrap();
+        let added = planned(&Library::default());
+        note_interrupted(&data, &place);
+
+        let tile = |library: &Library| entries(&planned(library), &[], &steam, &[], &Settings::default()).remove(0);
+        let above = tile(&Library::default());
+        assert_eq!(
+            (above.about.as_str(), above.state, above.ticked),
+            ("Installing was interrupted", State::NotReady, false)
+        );
+        std::fs::write(fake.shortcuts(RECENT_USER), &added.shortcuts.after).unwrap();
+        let below = tile(&added.library);
+        assert_eq!(
+            (below.about.as_str(), below.state, below.ticked),
+            ("Installing was interrupted", State::Managed, true)
+        );
+
+        // Only what happens in another window ends by itself.
+        assert!(!will_change(&look()));
+        let lock = std::fs::File::create(data.join("installs.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(will_change(&look()));
     }
 }

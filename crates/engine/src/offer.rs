@@ -2,6 +2,7 @@
 //! other and to the games that are there.
 
 use crate::installs::read::{Refusal, Setup, read};
+use crate::noted::Noted;
 use crate::scan::{Found, ScanOptions, ScanResult, name_of};
 use machinecove_core::detect::{Detection, Verdict};
 use machinecove_core::gog::{Notes, shown, tidy_name};
@@ -19,8 +20,8 @@ pub enum Offer {
     Ready { setup: Setup, addons: Vec<Setup> },
     /// It cannot be used, or not yet.
     No(Refusal),
-    /// Another version of its game is in the folder `installed`.
-    Update { setup: Setup, addons: Vec<Setup>, installed: PathBuf },
+    /// Another version of its game is in the folder `installed`. Which one is only known if MachineCove installed it.
+    Update { setup: Setup, addons: Vec<Setup>, installed: PathBuf, version: Option<String> },
     /// A DLC whose game cannot be installed along with it. The game's name is only known if it is installed.
     AddonAlone { setup: Setup, game: Option<String> },
 }
@@ -89,6 +90,7 @@ pub(crate) fn installer(exe: &Path, options: &ScanOptions) -> Option<Found> {
         gog: Vec::new(),
         by_gog: None,
         installer: Some(offer),
+        install: None,
     })
 }
 
@@ -107,7 +109,7 @@ pub(crate) fn name_in(exe: &Path) -> Option<String> {
 
 /// Compares the installers with each other and with the games. Needs all folders at once, because a DLC or the game
 /// may lie in another one.
-pub(crate) fn relate(results: &mut [ScanResult]) {
+pub(crate) fn relate(results: &mut [ScanResult], noted: &Noted) {
     let installed = Installed::among(results);
     for ScanResult { games, asides, .. } in &mut *results {
         games.retain_mut(|found| {
@@ -120,7 +122,8 @@ pub(crate) fn relate(results: &mut [ScanResult]) {
                 }
                 Some(there) => {
                     let (setup, addons) = (setup.clone(), addons.clone());
-                    found.installer = Some(Offer::Update { setup, addons, installed: there.place.into() });
+                    let version = noted.version(there.place, &setup.id);
+                    found.installer = Some(Offer::Update { setup, addons, installed: there.place.into(), version });
                 }
             }
             true
@@ -185,8 +188,9 @@ struct There<'a> {
 impl Installed {
     fn among(results: &[ScanResult]) -> Self {
         let games = results.iter().flat_map(|r| &r.games);
-        // Beside nothing but an installer, notes are only a leftover.
-        let games = games.filter(|game| game.detection.verdict != Verdict::NeedsInstalling);
+        // Beside nothing but an installer, notes are only a leftover. An interrupted game still needs its installer.
+        let games =
+            games.filter(|game| !matches!(game.detection.verdict, Verdict::NeedsInstalling | Verdict::Interrupted));
         Self(games.flat_map(|game| game.gog.iter().map(|notes| (notes.clone(), game.place.clone()))).collect())
     }
 

@@ -84,6 +84,14 @@ pub fn is_recent(file: &Metadata, settle: Duration) -> bool {
     !settle.is_zero() && age.is_some_and(|age| age < settle)
 }
 
+/// Whether a file changed on this computer after this time. [`is_recent`] only knows full seconds, which is too coarse
+/// for something that ended a moment ago.
+pub fn is_changed_since(file: &Metadata, time: SystemTime) -> bool {
+    let seconds = u64::try_from(file.ctime()).ok().map(Duration::from_secs);
+    let rest = u64::try_from(file.ctime_nsec()).ok().map(Duration::from_nanos);
+    seconds.zip(rest).is_some_and(|(seconds, rest)| SystemTime::UNIX_EPOCH + seconds + rest > time)
+}
+
 /// What went wrong with a file, for the user.
 pub fn in_words(e: &io::Error) -> String {
     match e.kind() {
