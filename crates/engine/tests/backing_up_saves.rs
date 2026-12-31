@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -258,6 +259,13 @@ fn backups_with_hostile_contents_are_refused() {
     tampered(&w, &|d| d["folders"][0][1] = json!("../out"), None);
     tampered(&w, &|d| d["folders"][0][1] = json!("Other"), None);
     tampered(&w, &|d| d["places"][0]["path"] = json!("../.."), None);
+    // No honest backup holds all of drive C, or Windows itself.
+    for (path, kind) in
+        [("", "folder"), ("windows", "folder"), ("Windows/system32", "loose"), ("*/system32", "pattern")]
+    {
+        let wide = json!({"root": "proton", "path": path, "kind": kind});
+        tampered(&w, &|d| d["places"].as_array_mut().unwrap().push(wide.clone()), None);
+    }
     tampered(&w, &|d| d["files"][0]["root"] = json!("elsewhere"), None);
     tampered(&w, &|d| d["files"][0]["size"] = json!(2), None);
     tampered(&w, &|d| d["files"][0]["sha256"] = json!("00"), None);
@@ -328,6 +336,35 @@ fn a_chosen_drive_is_known_by_its_marker() {
     fs::rename(&away, media.join("deck/card1")).unwrap();
     let found = spot.found_again(&media).unwrap();
     assert!(found.is_there() && found.path().starts_with(media.join("deck/card1")));
+}
+
+#[test]
+fn links_on_a_card_lead_nowhere() {
+    let w = world();
+    let victim = w.dir.path().join("victim");
+    for contents in ["", "important"] {
+        // In place of the marker, whether or not something is where it leads.
+        fs::write(&victim, contents).unwrap();
+        let card = w.dir.path().join(format!("card{}", contents.len()));
+        fs::create_dir_all(card.join("MachineCove saves")).unwrap();
+        symlink(&victim, card.join("MachineCove saves/.machinecove-saves")).unwrap();
+        assert!(Spot::choose(&card).is_err());
+        assert!(Spot::choose(&card.join("MachineCove saves")).is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), contents);
+    }
+    // In place of the folder for backups.
+    let (card, elsewhere) = (w.dir.path().join("card"), w.dir.path().join("elsewhere"));
+    fs::create_dir_all(&card).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    symlink(&elsewhere, card.join("MachineCove saves")).unwrap();
+    assert!(Spot::choose(&card).is_err());
+    fs::remove_file(card.join("MachineCove saves")).unwrap();
+    // In place of the folder of a game.
+    let other = World { spot: Spot::choose(&card).unwrap(), ..world() };
+    symlink(&elsewhere, other.spot.path().join("7 Ox_B_ C_")).unwrap();
+    assert!(other.make_with(Sort::Own, &Quiet, &plenty).is_err());
+    assert!(other.spot.list(7).unwrap().is_empty());
+    assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
 }
 
 #[test]
