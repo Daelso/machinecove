@@ -3,13 +3,13 @@
 use crate::covers::{Loader, Picture, Request, Source, Target};
 use crate::finder::{Find, Finder, Found};
 use crate::grid::{Grid, Step};
-use crate::installs::{self, Do as InstallsDo, Pick};
+use crate::installs::{self, Do as InstallsDo, InstallsAsk, InstallsNews, InstallsPage, Pick};
 use crate::intro::{self, Stop};
 use crate::menu::{self, Act, Page, Sheet};
 use crate::pad::Action;
 use crate::picker::{About, Does, Picker};
 use crate::saves::{self, Do, SavesAsk, SavesNews, SavesPage};
-use crate::session::{Ask, Entry, News, Session, State, View};
+use crate::session::{Ask, CANCELLING, Entry, News, Session, State, View, Wait};
 use crate::ui::{App, Heading, Pic, Row, Tile};
 use machinecove_engine::art::painted;
 use machinecove_engine::settings::Settings;
@@ -24,6 +24,10 @@ use std::time::Duration;
 const REST: Duration = Duration::from_millis(300);
 /// The large picture next to the choices, in units.
 const LARGE: (f32, f32) = (280.0, 420.0);
+
+/// How long the window stays for the clean-up after an install was cancelled by closing it. If this is not enough, it
+/// goes on when MachineCove opens again.
+const CLEAN_UP: Duration = Duration::from_secs(10);
 
 /// What is typed, by the game it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,9 +67,12 @@ pub struct Window {
     looking: bool,
     /// The view does not yet show what is in the folders.
     behind: bool,
-    busy: Option<String>,
-    /// What the user waits for can still be cancelled.
-    can_stop: bool,
+    busy: Option<Wait>,
+    /// The title of the game that is being installed right now.
+    installing: Option<String>,
+    /// The user wants the window closed as soon as the install is cancelled and cleared up.
+    is_closing: bool,
+    is_over: bool,
     /// The open picture pages.
     pickers: Vec<Picker>,
     tickets: u64,
@@ -79,19 +86,20 @@ pub struct Window {
 
 impl Window {
     pub fn new(
-        app: &App,
+        app: slint::Weak<App>,
         session: Session,
         settings: Settings,
         loader: Loader,
         picker_loader: Loader,
         finder: Finder,
     ) -> Self {
-        let tiles = Rc::new(VecModel::default());
-        app.set_tiles(ModelRc::from(tiles.clone()));
-        let pics = Rc::new(VecModel::default());
-        app.set_pics(ModelRc::from(pics.clone()));
+        let (tiles, pics) = (Rc::new(VecModel::default()), Rc::new(VecModel::default()));
+        if let Some(app) = app.upgrade() {
+            app.set_tiles(ModelRc::from(tiles.clone()));
+            app.set_pics(ModelRc::from(pics.clone()));
+        }
         Self {
-            app: app.as_weak(),
+            app,
             session,
             loader,
             picker_loader,
@@ -113,7 +121,9 @@ impl Window {
             looking: false,
             behind: false,
             busy: None,
-            can_stop: false,
+            installing: None,
+            is_closing: false,
+            is_over: false,
             pickers: Vec::new(),
             tickets: 0,
             pics,
@@ -126,11 +136,9 @@ impl Window {
     // ---- buttons
 
     pub fn act(&mut self, action: Action) {
-        if self.busy.is_some() {
-            if self.can_stop && action == Action::Back {
-                self.session.stop();
-                (self.busy, self.can_stop) = (Some("Cancelling".into()), false);
-                self.show_sheet();
+        if self.is_waiting() {
+            if self.busy.as_ref().is_some_and(|wait| wait.can_stop) && action == Action::Back {
+                self.cancel();
             }
             return;
         }
@@ -153,6 +161,17 @@ impl Window {
         } else {
             self.act_on_sheet(action);
         }
+    }
+
+    /// Whether the user can only wait, or cancel. The question about closing comes before that.
+    fn is_waiting(&self) -> bool {
+        self.busy.is_some() && !self.asks_to_close()
+    }
+
+    fn cancel(&mut self) {
+        self.session.stop();
+        self.busy = Some(CANCELLING.into());
+        self.show_sheet();
     }
 
     fn act_on_grid(&mut self, action: Action) {
@@ -248,6 +267,8 @@ impl Window {
     /// Goes back this many pages, but not out of the introduction from a page it opened.
     pub fn back(&mut self, pages: usize) {
         self.stop_typing();
+        // Below the question about closing, the install goes on.
+        let pages = if self.asks_to_close() { 1 } else { pages };
         let left = if pages == usize::MAX { self.base() } else { self.pages.len().saturating_sub(pages) };
         self.pages.truncate(left);
         self.show_sheet();
@@ -276,7 +297,7 @@ impl Window {
     }
 
     pub fn choose(&mut self, row: usize) {
-        if self.busy.is_some() || self.typing.is_some() {
+        if self.is_waiting() || self.typing.is_some() {
             return;
         }
         self.point(row);
@@ -344,8 +365,8 @@ impl Window {
                 self.view.installers.pick(&installer, pick);
                 self.back(pages);
             }
-            // The worker does not know these yet.
-            Act::Installs(InstallsDo::Ask(_)) => {}
+            Act::Installs(InstallsDo::Ask(ask)) => self.ask_about_installs(ask),
+            Act::Installs(InstallsDo::Close) => self.cancel_and_close(),
             Act::EndIntro => {
                 self.save_introduced();
                 self.pages.clear();
@@ -354,9 +375,7 @@ impl Window {
                 }
                 self.show_sheet();
             }
-            Act::Quit => {
-                let _ = slint::quit_event_loop();
-            }
+            Act::Quit => self.quit(),
             Act::Nothing => {}
         }
     }
@@ -365,6 +384,56 @@ impl Window {
         self.busy = ask.busy().map(Into::into);
         self.show_sheet();
         self.session.ask(Ask::Saves(ask));
+    }
+
+    /// From here on until the answer, no button does anything but cancel. So nothing waits behind the work.
+    fn ask_about_installs(&mut self, ask: InstallsAsk) {
+        if let InstallsAsk::Install(order) = &ask {
+            self.installing = Some(installs::title(order));
+        }
+        self.busy = ask.busy();
+        self.show_sheet();
+        self.session.ask(Ask::Installs(ask));
+    }
+
+    // ---- closing
+
+    /// Somebody wants to close the window. Whether it can close now: during an install, the user is asked first. To
+    /// close it once more is a yes.
+    pub fn may_close(&mut self) -> bool {
+        if self.is_over {
+            return true;
+        }
+        if self.is_closing {
+            return false;
+        }
+        let Some(title) = self.installing.clone() else { return true };
+        if self.asks_to_close() {
+            self.cancel_and_close();
+        } else {
+            self.open(Page::Installs(InstallsPage::Close(title)));
+        }
+        false
+    }
+
+    fn asks_to_close(&self) -> bool {
+        matches!(self.pages.last(), Some((Page::Installs(InstallsPage::Close(_)), _)))
+    }
+
+    fn drop_question(&mut self) {
+        self.pages.retain(|(page, _)| !matches!(page, Page::Installs(InstallsPage::Close(_))));
+    }
+
+    fn cancel_and_close(&mut self) {
+        self.is_closing = true;
+        self.drop_question();
+        self.cancel();
+        Timer::single_shot(CLEAN_UP, || crate::with_window(Self::quit));
+    }
+
+    fn quit(&mut self) {
+        self.is_over = true;
+        let _ = slint::quit_event_loop();
     }
 
     fn title_of(&self, key: &str) -> Option<String> {
@@ -425,7 +494,7 @@ impl Window {
 
     /// Whether the open page shows pictures instead of rows.
     fn has_pictures(&self) -> bool {
-        self.busy.is_none() && self.pages.last().is_some_and(|(p, _)| Picker::is_picture_page(p))
+        !self.is_waiting() && self.pages.last().is_some_and(|(p, _)| Picker::is_picture_page(p))
     }
 
     fn picker(&mut self) -> Option<&mut Picker> {
@@ -684,11 +753,15 @@ impl Window {
     }
 
     fn show_sheet(&mut self) {
-        let Some(app) = self.app.upgrade() else { return };
-        (self.view.looking, self.view.keyboard) = (self.behind, app.get_keyboard());
+        let (app, is_waiting) = (self.app.upgrade(), self.is_waiting());
+        self.view.looking = self.behind;
+        if let Some(app) = &app {
+            self.view.keyboard = app.get_keyboard();
+        }
         self.view.now = jiff::Zoned::now();
-        if let Some(text) = &self.busy {
-            (self.sheet, self.shown) = (Sheet { title: text.clone(), text: String::new(), rows: Vec::new() }, None);
+        if let Some(wait) = self.busy.as_ref().filter(|_| is_waiting) {
+            self.sheet = Sheet { title: wait.title.clone(), text: wait.text.clone(), rows: Vec::new() };
+            self.shown = None;
         } else {
             // A page about a game that is gone closes by itself.
             while let Some((page, at)) = self.pages.last_mut() {
@@ -708,13 +781,17 @@ impl Window {
             for ask in self.view.saves.wants(page) {
                 self.session.ask(Ask::Saves(ask));
             }
+            for ask in installs::wants(page, &mut self.view) {
+                self.session.ask(Ask::Installs(ask));
+            }
         }
+        let Some(app) = app else { return };
         self.sync_pickers();
         self.draw_pictures();
-        let open = self.busy.is_some() || !self.pages.is_empty() && !self.has_pictures();
+        let open = is_waiting || !self.pages.is_empty() && !self.has_pictures();
         app.set_sheet_open(open);
-        app.set_busy(self.busy.is_some());
-        app.set_can_stop(self.busy.is_some() && self.can_stop);
+        app.set_busy(is_waiting);
+        app.set_can_stop(self.busy.as_ref().is_some_and(|wait| is_waiting && wait.can_stop));
         app.set_typing(self.typing.is_some());
         let (does, help) = match self.typing {
             Some(Typing::Search(_)) => ("Search", "Enter searches."),
@@ -728,7 +805,7 @@ impl Window {
             app.set_sheet_title(self.sheet.title.as_str().into());
             app.set_sheet_text(self.sheet.text.as_str().into());
             let step = match self.pages.last() {
-                Some((Page::Intro(stop), _)) if self.busy.is_none() => intro::progress(*stop),
+                Some((Page::Intro(stop), _)) if !is_waiting => intro::progress(*stop),
                 _ => String::new(),
             };
             app.set_sheet_step(step.into());
@@ -756,21 +833,36 @@ impl Window {
                     self.show_sheet();
                 }
             }
+            // An install ends only with its own answer. This is about something from before.
+            News::Busy(_) if self.installing.is_some() => {}
             News::Busy(text) => {
-                (self.busy, self.can_stop) = (text, false);
+                self.busy = text.map(|text| text.as_str().into());
                 self.show_sheet();
             }
-            News::Step { text, can_stop } => {
+            News::Step(wait) => {
                 // One that was sent before the user cancelled says nothing new.
-                if self.busy.as_deref() != Some("Cancelling") || !can_stop {
-                    (self.busy, self.can_stop) = (Some(text), can_stop);
-                    self.show_sheet();
+                let is_late = wait.can_stop && self.busy.as_ref().is_some_and(|now| now.title == CANCELLING);
+                if !is_late {
+                    self.busy = Some(wait);
+                    // Otherwise the question about closing is there, and nothing changes on it.
+                    if self.is_waiting() {
+                        self.show_sheet();
+                    }
                 }
             }
             News::Saves(news) => self.hear_of_saves(*news),
+            News::Installs(news) => self.hear_of_installs(*news),
             News::Note { title, text } => {
-                (self.busy, self.behind) = (None, false);
-                self.pages.truncate(self.base());
+                self.behind = false;
+                if self.installing.is_none() {
+                    self.busy = None;
+                }
+                // What says how something ended stays below, or nobody would ever read it.
+                let is_unread = |page: &Page| matches!(page, Page::Note { .. } | Page::Installs(InstallsPage::Done(_)));
+                let is_in_use = self.installing.is_some() || self.pages.last().is_some_and(|(page, _)| is_unread(page));
+                if !is_in_use {
+                    self.pages.truncate(self.base());
+                }
                 self.open(Page::Note { title, text });
             }
             News::Dressed { chosen, text } => {
@@ -798,16 +890,14 @@ impl Window {
                 self.pickers.clear();
                 self.open(Page::Note { title, text });
             }
-            News::Leave => {
-                let _ = slint::quit_event_loop();
-            }
+            News::Leave => self.quit(),
         }
     }
 
     fn hear_of_saves(&mut self, news: SavesNews) {
         match news {
             SavesNews::Done { key, title, text, worked } => {
-                (self.busy, self.can_stop) = (None, false);
+                self.busy = None;
                 self.view.saves.look_again();
                 if let Some(key) = &key {
                     self.view.saves.forget(key);
@@ -825,20 +915,68 @@ impl Window {
                 }
             }
             SavesNews::DriveMissing(path, again) => {
-                (self.busy, self.can_stop) = (None, false);
+                self.busy = None;
                 self.open(Page::Saves(SavesPage::DriveMissing(path, Box::new(again))));
             }
             SavesNews::CopyMissing(key, copy) => {
-                (self.busy, self.can_stop) = (None, false);
+                self.busy = None;
                 self.open(Page::Saves(SavesPage::GiveUpWithout(key, copy)));
             }
             news => {
                 if matches!(news, SavesNews::Measured(..)) {
-                    (self.busy, self.can_stop) = (None, false);
+                    self.busy = None;
                 }
                 self.view.saves.hear(news);
                 self.show_sheet();
             }
+        }
+    }
+
+    fn hear_of_installs(&mut self, news: InstallsNews) {
+        match news {
+            InstallsNews::Installed(finished) => {
+                self.installing = None;
+                self.drop_question();
+                // Before the folders are looked through, so that the new list has it. Made here, because the window
+                // saves what it has, and would write over a choice of the worker.
+                self.save(menu::choose(&self.view.settings, finished.place(), |c| c.include = Some(true)));
+                self.ask_about_installs(InstallsAsk::End(finished));
+            }
+            InstallsNews::End(finished) => {
+                self.busy = None;
+                // The page about the installer has served. A message that nobody has read has not.
+                self.pages.retain(|(page, _)| matches!(page, Page::Note { .. }));
+                let is_new = |i: &usize| {
+                    let game = self.entries.get(*i).and_then(|entry| entry.game.as_ref());
+                    game.is_some_and(|game| game.place == finished.place())
+                };
+                self.at = self.order.iter().position(is_new).unwrap_or(self.at);
+                self.layout();
+                self.open(Page::Installs(InstallsPage::Done(finished)));
+                self.close_if_wanted();
+            }
+            InstallsNews::Over { title, text, worked } => {
+                (self.busy, self.installing) = (None, None);
+                self.drop_question();
+                if worked {
+                    // It was decided, so the question must not come up again below the answer.
+                    let is_question = |page: &Page| matches!(page, Page::Installs(InstallsPage::Unsettled(_)));
+                    self.pages.retain(|(page, _)| !is_question(page));
+                }
+                self.view.installers.look_again();
+                self.open(Page::Note { title, text });
+                self.close_if_wanted();
+            }
+            news => {
+                self.view.installers.hear(news);
+                self.show_sheet();
+            }
+        }
+    }
+
+    fn close_if_wanted(&mut self) {
+        if self.is_closing {
+            self.quit();
         }
     }
 
@@ -1098,6 +1236,9 @@ fn lettering(title: &str) -> f32 {
     let by_area = (142.0 * 170.0 / (wide(title) * 1.35)).sqrt();
     by_word.min(by_area).clamp(17.0, 42.0)
 }
+
+#[cfg(test)]
+mod installing;
 
 #[cfg(test)]
 mod tests {

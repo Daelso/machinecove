@@ -10,7 +10,7 @@ use super::delete::{Outcome, keep, read_back};
 use super::read::{Contents, Setup};
 use super::record::{FORMAT, Product, Record, Records, State};
 use super::settle::{must_open, remove_work, sync, trouble};
-use super::unpack::{Kept, OpenInstaller, unpack};
+use super::unpack::{Kept, OpenInstaller, Progress, unpack};
 use super::{Step, Watch};
 use crate::files::in_words;
 use crate::gog::notes_in;
@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Left free on the drive.
 const SPARE: u64 = 1_000_000_000;
@@ -95,6 +95,12 @@ struct Job<'a> {
     bytes: u64,
 }
 
+impl Job<'_> {
+    fn files(&self) -> usize {
+        self.contents.iter().map(|contents| contents.files.len()).sum()
+    }
+}
+
 /// Where the rename left the game.
 enum Misplaced {
     /// It is still in the work folder.
@@ -113,8 +119,15 @@ impl Installs<'_> {
         lock::take(&self.data.join("installs.lock"))
     }
 
+    /// Another copy that only looks, with [`Self::is_busy`], holds the lock for an instant. So this tries for a moment.
     pub(super) fn must_lock(&self) -> Result<File> {
-        self.lock()?.ok_or_else(|| Error::new("MachineCove is already installing or clearing up in another window."))
+        for _ in 0..10 {
+            if let Some(lock) = self.lock()? {
+                return Ok(lock);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(Error::new("MachineCove is already installing or clearing up in another window."))
     }
 
     /// Whether another copy of MachineCove is installing or clearing up.
@@ -221,7 +234,7 @@ impl Installs<'_> {
 
     /// Writes the record and makes the work folder. After an error, there is no work folder of ours.
     fn begin(&self, job: &Job, record: &Record, watch: &dyn Watch) -> Result<()> {
-        let step = Step::Unpacking { done: 0, all: job.bytes };
+        let step = Step::Unpacking { done: 0, all: job.bytes, file: 0, files: job.files() };
         watch.step(step)?;
         self.records().write(record)?;
         watch.step(step)?;
@@ -237,10 +250,10 @@ impl Installs<'_> {
     fn fill(&self, job: &Job, record: &mut Record, watch: &dyn Watch) -> Result<Found> {
         let name = record.work();
         let work = job.root.below(&name).map_err(|e| trouble(&job.root, &name, &e))?;
-        let mut done = 0;
         for (installer, contents) in job.installers.iter().zip(&job.contents) {
-            record.files.extend(unpack(installer, contents, &work, (done, job.bytes), watch)?);
-            done = record.bytes();
+            let (done, file) = (record.bytes(), record.files.len());
+            let progress = Progress { done, all: job.bytes, file, files: job.files() };
+            record.files.extend(unpack(installer, contents, &work, progress, watch)?);
         }
         let found = judge(work.path(), &record.title);
         // GOG's notes may only be known now.

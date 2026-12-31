@@ -3,7 +3,7 @@
 
 use crate::menu::{Act, Page, Row, Sheet};
 use crate::saves::{back, count, first_few, page, readable, readable_text, so_far, start};
-use crate::session::{Entry, State, View, name};
+use crate::session::{Entry, State, View, Wait, name};
 use machinecove_core::gog::{Language, Wants};
 use machinecove_core::names::shown;
 use machinecove_engine::installs::read::{Refusal, Setup, Stamp};
@@ -24,6 +24,8 @@ pub enum InstallsPage {
     Done(Finished),
     /// An install that the user has to decide about, by its ID. What the page says follows from its [`Case`].
     Unsettled(String),
+    /// Whether to close the window although the game with this title is still being installed.
+    Close(String),
 }
 
 /// An install that came to its end.
@@ -43,7 +45,26 @@ pub enum InstallsAsk {
     /// The installs that did not come to their end.
     Unsettled,
     Install(Order),
+    /// Look through the folders for a game that was just installed, and then show the end page.
+    End(Finished),
     Decide(String, Decision),
+}
+
+impl InstallsAsk {
+    /// What the window says while the worker is at it. `None` for what is only looked up.
+    pub fn busy(&self) -> Option<Wait> {
+        match self {
+            Self::Outlook(_) | Self::Unsettled => None,
+            Self::Install(order) => Some(Wait {
+                title: heading(order),
+                text: step_in_words(Step::Checking),
+                // The worker hears of it with its first step.
+                can_stop: true,
+            }),
+            Self::End(_) => Some("Looking through your folders".into()),
+            Self::Decide(..) => Some("One moment".into()),
+        }
+    }
 }
 
 /// What a row of these pages does.
@@ -52,6 +73,8 @@ pub enum Do {
     Ask(InstallsAsk),
     /// Keep this choice for the installer that consists of these files.
     Pick(Vec<Stamp>, Pick),
+    /// Cancel the install, and close the window once that is cleared up.
+    Close,
 }
 
 /// What the user chose for one install.
@@ -67,6 +90,38 @@ pub enum Pick {
 pub enum InstallsNews {
     Outlook(Order, Result<Outlook, String>),
     Unsettled(Vec<Unsettled>),
+    /// The install came to its end. The list of games does not show it yet.
+    Installed(Finished),
+    /// Now it does, if the game is where MachineCove looks.
+    End(Finished),
+    /// An install or a decision is over, and this is what the user should know.
+    Over {
+        title: String,
+        text: String,
+        worked: bool,
+    },
+}
+
+impl InstallsNews {
+    pub fn failed(why: &str) -> Self {
+        Self::Over { title: "That did not work".into(), text: whole(why), worked: false }
+    }
+
+    /// The error says what became of the game.
+    pub fn cancelled(why: &str) -> Self {
+        let text = whole(why.strip_prefix("Cancelled. ").unwrap_or(why));
+        Self::Over { title: "Cancelled".into(), text, worked: false }
+    }
+
+    pub fn decided(decision: Decision) -> Self {
+        let (title, text) = match decision {
+            Decision::KeepFolder => ("Kept", "MachineCove treats this folder like any other game from now on."),
+            Decision::RemoveCopy => ("Removed", "The unfinished copy is gone."),
+            Decision::DeleteInstaller => ("Deleted", "The rest of the installer is gone. The game stays installed."),
+            Decision::KeepInstaller => ("Kept", "The rest of the installer stays, and MachineCove does not ask again."),
+        };
+        Self::Over { title: title.into(), text: text.into(), worked: true }
+    }
 }
 
 /// What these pages know so far.
@@ -125,6 +180,8 @@ impl InstallsView {
                 }
             }
             InstallsNews::Unsettled(all) => self.unsettled.hear(all),
+            // These are the window's business.
+            InstallsNews::Installed(_) | InstallsNews::End(_) | InstallsNews::Over { .. } => {}
         }
     }
 
@@ -178,6 +235,11 @@ impl Finished {
         };
         let (left, freed) = (size(true), size(false));
         Self { done, left, freed }
+    }
+
+    /// The new folder of the game.
+    pub fn place(&self) -> &Path {
+        &self.done.place
     }
 }
 
@@ -261,16 +323,46 @@ fn title_of(one: &Unsettled) -> String {
     if one.title.is_empty() { "a game".into() } else { readable(&one.title) }
 }
 
+/// The heading while this is installed.
+pub fn heading(order: &Order) -> String {
+    format!("Installing {}", title(order))
+}
+
+pub fn title(order: &Order) -> String {
+    order.setups.first().map(|game| readable(&game.title)).unwrap_or_default()
+}
+
 /// What is about to happen, for the user who waits.
 pub fn step_in_words(step: Step) -> String {
     match step {
         Step::Checking => "Looking at the installer".into(),
-        Step::Unpacking { done, all } => so_far("Installing", done, all),
+        Step::Unpacking { done, all, file, files } => {
+            format!("{}\nFile {} of {files}", so_far("Unpacking", done, all), file.max(1))
+        }
         Step::Writing => "Writing to the drive".into(),
         Step::Reading { done, all } => so_far("Reading it back", done, all),
         Step::Placing => "Putting the game in its place".into(),
         Step::CleaningUp => "Clearing up".into(),
     }
+}
+
+/// What came of an install that was interrupted, once MachineCove has looked after it. `None` if there is nothing to
+/// say: the user finds what is left to decide on a page of its own.
+pub fn settled_in_words(one: &Unsettled) -> Option<String> {
+    let title = title_of(one);
+    Some(match &one.what {
+        Case::Unfinished => {
+            format!("Installing {title} was interrupted, so it is not installed. The unfinished copy is removed.")
+        }
+        Case::Complete => format!("Installing {title} was interrupted at the very end. The game is complete."),
+        Case::Trouble(why) => format!("The unfinished install of {title} is not cleared up yet. {}", whole(why)),
+        _ => return None,
+    })
+}
+
+/// A message of the engine, which may have names from an installer in it.
+pub fn whole(why: &str) -> String {
+    sentence(&shown(why))
 }
 
 fn sentence(text: &str) -> String {
@@ -309,6 +401,17 @@ pub fn sheet(at: &InstallsPage, view: &View) -> Option<Sheet> {
             let mut all = view.entries.iter().filter_map(|e| e.install.as_ref()).chain(looked_up);
             decide(all.find(|one| one.id == *id)?)?
         }
+        InstallsPage::Close(title) => page(
+            "Stop installing?",
+            format!(
+                "{title} is still being installed. If you close MachineCove now, this is cancelled, and what was \
+                 unpacked so far is removed."
+            ),
+            vec![
+                Row::new("Keep installing", "", Act::Back),
+                Row::new("Cancel and close", "", Act::Installs(Do::Close)),
+            ],
+        ),
     })
 }
 
@@ -593,9 +696,23 @@ fn done(finished: &Finished, view: &View) -> Sheet {
     let can_choose = game.and_then(|e| e.game.as_ref()).is_some_and(|g| !g.programs.is_empty());
     let mut rows = vec![Row::new("Later", "It waits in the list", Act::Back)];
     let program = match (exe, game) {
-        (Some(exe), _) => {
+        (Some(exe), Some(game)) if game.state.can_tick() => {
             rows.insert(0, Row::new("Add to Steam now", "You see every change first", Act::Open(Page::Confirm)));
             format!("Program: {}", readable(&exe.strip_prefix(&done.place).unwrap_or(exe).display().to_string()))
+        }
+        // An older game was in the same folder.
+        (Some(_), Some(game)) if game.state != State::NotReady => {
+            rows = vec![back("OK")];
+            "It is in Steam already.".into()
+        }
+        (Some(_), game) => {
+            rows = vec![Row::new("Look again", "", Act::Scan), back("Later")];
+            let why = match (game, &view.trouble) {
+                (Some(game), _) => sentence(&readable(&game.about)),
+                (None, Some(trouble)) => sentence(&readable_text(&shown(trouble))),
+                (None, None) => "MachineCove does not find it in your games folders.".into(),
+            };
+            format!("It cannot be added to Steam yet. {why}")
         }
         (None, Some(game)) if can_choose => {
             rows.insert(0, Row::new("Choose the program", "", Act::Open(Page::Program(game.key.clone()))));
@@ -1166,6 +1283,7 @@ mod tests {
     fn ended(bench: &Bench, done: Done, delete_installers: bool) -> Sheet {
         let mut view = bench.view(&cave());
         let order = Order { delete_installers, ..order(&bench.looked(&mut view)).clone() };
+        view.entries.push(game(PLACE, None));
         show(InstallsPage::Done(Finished::new(done, &order)), &view)
     }
 
@@ -1217,6 +1335,55 @@ mod tests {
         assert_eq!(s.rows[0].act, Act::Open(Page::Program(PLACE.into())));
         view.entries[1].game.as_mut().unwrap().exe = Some(Path::new(PLACE).join("bin/play.exe"));
         assert_eq!(labels(&show(page(), &view)), ["Add to Steam now", "Later"]);
+    }
+
+    /// The list of games decides what can be done, not the install.
+    #[test]
+    fn the_end_page_promises_nothing_that_the_list_does_not_have() {
+        let bench = Bench::new();
+        let mut view = bench.view(&cave());
+        let order = order(&bench.looked(&mut view)).clone();
+        let page = || InstallsPage::Done(Finished::new(done(Some("play.exe")), &order));
+        let s = show(page(), &view);
+        assert!(s.text.contains("yet. MachineCove does not find it in your games folders."), "{}", s.text);
+        assert_eq!(labels(&s), ["Look again", "Later"]);
+        view.trouble = Some("Steam was not found".into());
+        assert!(show(page(), &view).text.contains("yet. Steam was not found."));
+
+        let listed = |state, about: &str| Entry { state, about: about.into(), ..game(PLACE, None) };
+        view.entries.push(listed(State::NotReady, "Still copying"));
+        let s = show(page(), &view);
+        assert!(s.text.contains("yet. Still copying."), "{}", s.text);
+        assert_eq!(labels(&s), ["Look again", "Later"]);
+        view.entries[1] = listed(State::Managed, "");
+        let s = show(page(), &view);
+        assert!(s.text.contains("It is in Steam already."), "{}", s.text);
+        assert_eq!(labels(&s), ["OK"]);
+    }
+
+    #[test]
+    fn what_was_cleared_up_is_told_and_what_has_a_page_is_not() {
+        let told = |what| settled_in_words(&open_install(what));
+        let has = |what, words: &str| {
+            let text = told(what).unwrap();
+            assert!(text.contains("Dark Cave") && text.contains(words) && text.ends_with('.'), "{text}");
+        };
+        has(Case::Unfinished, "it is not installed");
+        has(Case::Complete, "The game is complete");
+        has(Case::Trouble("it may not be changed".into()), "not cleared up yet. it may not be changed");
+        let rest = Rest { files: vec![], bytes: 0, why_not: None };
+        for what in [
+            Case::Over,
+            Case::Missing,
+            Case::InstallerGone,
+            Case::Interrupted { copy: None },
+            Case::Leftover(copy()),
+            Case::InstallerLeft(rest),
+            // Only `scan --explain` names these.
+            Case::Unreadable("damaged".into()),
+        ] {
+            assert_eq!(told(what), None);
+        }
     }
 
     // ---- what the user has to decide
@@ -1340,6 +1507,9 @@ mod tests {
         let rest = Rest { files: vec![], bytes: 0, why_not: None };
         let cases = [Case::Interrupted { copy: None }, Case::Leftover(copy()), Case::InstallerLeft(rest)];
         all.extend(cases.into_iter().map(undecided));
+        let close = show(InstallsPage::Close("Dark Cave".into()), &view);
+        assert_eq!(close.rows.iter().map(|r| &r.act).collect::<Vec<_>>(), [&Act::Back, &Act::Installs(Do::Close)]);
+        all.push(close);
         for s in &all {
             assert!(!s.title.is_empty() && !s.rows.is_empty(), "{s:#?}");
             assert!(!matches!(s.rows[0].act, Act::Installs(Do::Ask(_)) | Act::Do(_)), "{s:#?}");
@@ -1388,8 +1558,8 @@ mod tests {
         let (done, all) = (1_200_000_000, 3_400_000_000);
         for (step, words) in [
             (Step::Checking, "Looking at the installer"),
-            (Step::Unpacking { done, all }, "Installing, 1.2 GB of 3.4 GB"),
-            (Step::Unpacking { done: 1, all: 2 }, "Installing"),
+            (Step::Unpacking { done, all, file: 312, files: 1204 }, "Unpacking, 1.2 GB of 3.4 GB\nFile 312 of 1204"),
+            (Step::Unpacking { done: 0, all: 2, file: 0, files: 3 }, "Unpacking\nFile 1 of 3"),
             (Step::Writing, "Writing to the drive"),
             (Step::Reading { done, all }, "Reading it back, 1.2 GB of 3.4 GB"),
             (Step::Placing, "Putting the game in its place"),

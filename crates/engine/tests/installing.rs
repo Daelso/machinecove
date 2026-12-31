@@ -100,11 +100,13 @@ fn a_dlc_goes_into_the_game_in_the_same_step() {
     let dlc = FakeSetup::gog("55", "More Of It").addon_of(GAME).file("DATA/maps/more.dat", b"more");
     let dlc = dlc.file("data/maps/SMALL.dat", b"small").build();
     let w = World::with(&[built().clone(), dlc.clone()]);
-    let bytes = Cell::new((0, 0));
+    let (bytes, files) = (Cell::new((0, 0)), Cell::new((0, 0)));
     let watch = Meanwhile(|step| {
-        if let Step::Unpacking { done, all } = step {
+        if let Step::Unpacking { done, all, file, files: of } = step {
             assert!(done >= bytes.get().0 && done <= all);
             bytes.set((done, all));
+            assert!(file >= files.get().0 && file <= of);
+            files.set((file, of));
         }
     });
     let done = w.install(&watch).unwrap();
@@ -114,6 +116,8 @@ fn a_dlc_goes_into_the_game_in_the_same_step() {
     assert_eq!(there.len(), complete().len() + 2, "and the notes of the DLC");
     let sum = there.values().flatten().map(|contents| contents.len() as u64).sum::<u64>();
     assert_eq!(bytes.get(), (sum, sum));
+    let count = there.values().flatten().count();
+    assert_eq!(files.get(), (count, count), "counted over all installers");
     let ids: Vec<Value> = w.record()["products"].as_array().unwrap().iter().map(|p| p["id"].clone()).collect();
     assert_eq!(ids, [GAME, "55"]);
 
@@ -199,6 +203,21 @@ fn a_second_copy_waits_for_the_first() {
     assert!(w.has_all_or_nothing(NAME, "afterwards"));
 }
 
+/// It does that for an instant whenever it goes through the games folders.
+#[test]
+fn a_second_copy_that_only_looks_is_no_reason_to_refuse() {
+    let w = World::new();
+    fs::create_dir_all(w.data()).unwrap();
+    let lock = File::create(w.data().join("installs.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(lock);
+    });
+    w.install(&Quiet).unwrap();
+    other.join().unwrap();
+}
+
 #[test]
 fn the_lock_is_held_during_the_whole_install() {
     let w = World::new();
@@ -281,7 +300,7 @@ fn cancel_leaves_nothing_behind() {
     impl Watch for Cancel {
         fn step(&self, step: Step) -> Result<()> {
             assert!(step.can_stop() || step == Step::CleaningUp, "{step:?}");
-            let is_far = matches!(step, Step::Unpacking { done, all } if done > all / 2);
+            let is_far = matches!(step, Step::Unpacking { done, all, .. } if done > all / 2);
             if is_far { Err(Error::new("Cancelled")) } else { Ok(()) }
         }
     }

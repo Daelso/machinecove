@@ -30,6 +30,9 @@ pub enum Step {
     Unpacking {
         done: u64,
         all: u64,
+        /// The number of the file at work, from one. Zero before the first one.
+        file: usize,
+        files: usize,
     },
     /// Waiting until all is on the drive.
     Writing,

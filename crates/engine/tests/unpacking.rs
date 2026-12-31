@@ -6,7 +6,7 @@ use flate2::write::ZlibEncoder;
 use machinecove_core::gog::Bits::B64;
 use machinecove_core::gog::Wants;
 use machinecove_engine::installs::read::{Contents, Memory, Setup, Stored, read};
-use machinecove_engine::installs::unpack::{Kept, OpenInstaller, unpack};
+use machinecove_engine::installs::unpack::{Kept, OpenInstaller, Progress, unpack};
 use machinecove_engine::installs::{Step, Watch};
 use machinecove_engine::tree::Tree;
 use machinecove_engine::{Error, Result};
@@ -68,7 +68,7 @@ impl World {
     fn unpack_with(&self, watch: &dyn Watch) -> Result<Vec<Kept>> {
         let contents = self.contents();
         let all = contents.files.iter().map(|file| file.size).sum();
-        unpack(&OpenInstaller::open(&self.setup)?, &contents, &self.into, (0, all), watch)
+        unpack(&OpenInstaller::open(&self.setup)?, &contents, &self.into, of(0, all), watch)
     }
 
     #[track_caller]
@@ -155,6 +155,11 @@ impl Watch for Meanwhile<'_> {
 }
 
 /// Contents that cannot be made much smaller.
+/// Before the first file, with so many bytes done already.
+fn of(done: u64, all: u64) -> Progress {
+    Progress { done, all, file: 0, files: 0 }
+}
+
 fn noise(length: usize) -> Vec<u8> {
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
     let next = || {
@@ -267,7 +272,7 @@ fn a_dlc_goes_into_the_folders_that_are_there() {
     let world = World::new(&with(&[("data/a", b"a")], 10));
     world.unpack().unwrap();
     let dlc = World::new(&with(&[("data/b", b"b")], 10).folder("{app}/data"));
-    unpack(&OpenInstaller::open(&dlc.setup).unwrap(), &dlc.contents(), &world.into, (1, 2), &Quiet).unwrap();
+    unpack(&OpenInstaller::open(&dlc.setup).unwrap(), &dlc.contents(), &world.into, of(1, 2), &Quiet).unwrap();
     let found = world.found();
     assert_eq!((found["data/a"].as_deref(), found["data/b"].as_deref()), (Some(&b"a"[..]), Some(&b"b"[..])));
 }
@@ -275,18 +280,29 @@ fn a_dlc_goes_into_the_folders_that_are_there() {
 #[test]
 fn progress_counts_the_bytes_that_were_written() {
     #[derive(Default)]
-    struct Steps(RefCell<Vec<(u64, u64)>>);
+    struct Steps(RefCell<Vec<(u64, u64)>>, RefCell<Vec<(usize, usize)>>);
     impl Watch for Steps {
         fn step(&self, step: Step) -> Result<()> {
-            let Step::Unpacking { done, all } = step else { panic!("{step:?}") };
+            let Step::Unpacking { done, all, file, files } = step else { panic!("{step:?}") };
             self.0.borrow_mut().push((done, all));
+            self.1.borrow_mut().push((file, files));
             Ok(())
         }
     }
     let world = World::new(&with(&[("a", &noise(900_000)), ("b", b""), ("c", b"c")], 400_000));
     let steps = Steps::default();
     let installer = OpenInstaller::open(&world.setup).unwrap();
-    unpack(&installer, &world.contents(), &world.into, (1000, 2_000_000), &steps).unwrap();
+    unpack(
+        &installer,
+        &world.contents(),
+        &world.into,
+        Progress { done: 1000, all: 2_000_000, file: 4, files: 9 },
+        &steps,
+    )
+    .unwrap();
+    let mut files = steps.1.into_inner();
+    files.dedup();
+    assert_eq!(files, [(5, 9), (6, 9), (7, 9)], "four files came before these");
     let steps = steps.0.into_inner();
     assert_eq!((steps[0], *steps.last().unwrap()), ((1000, 2_000_000), (901_001, 2_000_000)));
     assert!(steps.is_sorted() && steps.iter().all(|(_, all)| *all == 2_000_000));
@@ -336,7 +352,7 @@ fn a_part_that_is_left_out_is_noticed() {
         let mut contents = world.contents();
         let Stored::InParts(parts) = &mut contents.files[0].stored else { panic!() };
         parts.remove(gone);
-        let failure = unpack(&installer, &contents, &world.into, (0, 3000), &Quiet).unwrap_err().to_string();
+        let failure = unpack(&installer, &contents, &world.into, of(0, 3000), &Quiet).unwrap_err().to_string();
         assert!(failure.contains("damaged at a."), "{failure}");
         world.into.remove("a").unwrap();
     }
@@ -356,7 +372,7 @@ fn entries_that_are_not_those_that_were_shown_are_refused() {
     for change in changes {
         let mut contents = world.contents();
         change(&mut contents);
-        let failure = unpack(&installer, &contents, &world.into, (0, 4), &Quiet).unwrap_err().to_string();
+        let failure = unpack(&installer, &contents, &world.into, of(0, 4), &Quiet).unwrap_err().to_string();
         assert!(failure.contains("damaged at "), "{failure}");
         let _ = world.into.remove("a");
     }
@@ -486,7 +502,7 @@ fn only_the_installer_that_was_shown_is_opened() {
         replace_by_copy(&path);
         let failure = installer.check().unwrap_err().to_string();
         assert!(failure.contains(CHANGED) && failure.contains(name), "{failure}");
-        let failure = unpack(&installer, &world.contents(), &world.into, (0, 3000), &Quiet).unwrap_err().to_string();
+        let failure = unpack(&installer, &world.contents(), &world.into, of(0, 3000), &Quiet).unwrap_err().to_string();
         assert!(failure.contains(CHANGED) && world.found().is_empty(), "{failure}");
         // Opened afresh, a file with the same size and time counts as the one that was shown.
         world.unpack().unwrap();
@@ -530,7 +546,7 @@ fn a_slice_under_a_better_name_is_not_taken() {
     let mut setup = world.setup.clone();
     setup.slices.push(world.dir.path().join("installer/setup-1.bin"));
     let installer = OpenInstaller::open(&setup).unwrap();
-    let failure = unpack(&installer, &world.contents(), &world.into, (0, 1), &Quiet).unwrap_err().to_string();
+    let failure = unpack(&installer, &world.contents(), &world.into, of(0, 1), &Quiet).unwrap_err().to_string();
     assert!(failure.contains(CHANGED), "{failure}");
 }
 
@@ -561,10 +577,10 @@ fn child() {
 
     let before = threads();
     let watch = StopAfter::new(LARGE / 20);
-    unpack(&installer, &contents, &work("stopped"), (0, LARGE), &watch).unwrap_err();
+    unpack(&installer, &contents, &work("stopped"), of(0, LARGE), &watch).unwrap_err();
     assert_eq!(threads(), before, "a thread is left behind");
 
-    let kept = unpack(&installer, &contents, &work("work"), (0, LARGE), &Quiet).unwrap();
+    let kept = unpack(&installer, &contents, &work("work"), of(0, LARGE), &Quiet).unwrap();
     assert_eq!((kept.len(), kept[0].size), (1, LARGE));
     let status = fs::read_to_string("/proc/self/status").unwrap();
     let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();

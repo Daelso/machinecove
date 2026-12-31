@@ -2,7 +2,7 @@
 //! hears [`News`].
 
 use crate::covers::Source;
-use crate::installs::InstallsView;
+use crate::installs::{self as pages, Finished, InstallsAsk, InstallsNews, InstallsView};
 use crate::saves::{self, General, NoGeneral, SavesAsk, SavesNews, SavesView};
 use machinecove_core::detect::Verdict;
 use machinecove_core::shortcuts::{Field, Shortcuts};
@@ -14,7 +14,7 @@ use machinecove_engine::cove::{self, Cove, Dressed};
 use machinecove_engine::errand::{self, Errand};
 use machinecove_engine::here;
 use machinecove_engine::installs::read::Memory;
-use machinecove_engine::installs::{Case, Unsettled};
+use machinecove_engine::installs::{self, Case, Installs, Unsettled};
 use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
 use machinecove_engine::offer::Offer;
@@ -30,6 +30,7 @@ use machinecove_engine::web::{Download, Lookups, Trouble, Web};
 use machinecove_engine::{Error, Result};
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::mem::{Discriminant, discriminant};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// While a game is still being copied, its folder is looked at this often.
 const LOOK_AGAIN: Duration = Duration::from_secs(20);
+/// Progress is told this often at most. A large install has thousands of steps each second.
+const PAUSE: Duration = Duration::from_millis(100);
+/// The heading from the moment the user cancels until everything is cleared up.
+pub const CANCELLING: &str = "Cancelling";
 
 #[derive(Debug, Clone)]
 pub enum Ask {
@@ -57,6 +62,21 @@ pub enum Ask {
     TakeKey,
     ForgetKey,
     Saves(SavesAsk),
+    Installs(InstallsAsk),
+}
+
+/// What the user has to wait for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Wait {
+    pub title: String,
+    pub text: String,
+    pub can_stop: bool,
+}
+
+impl From<&str> for Wait {
+    fn from(title: &str) -> Self {
+        Self { title: title.into(), ..Self::default() }
+    }
 }
 
 /// What the user picked for a game.
@@ -78,12 +98,10 @@ pub enum News {
     Looking(bool),
     /// Something the user has to wait for, or nothing.
     Busy(Option<String>),
-    /// How far the work on saves is, and whether it can still be cancelled.
-    Step {
-        text: String,
-        can_stop: bool,
-    },
+    /// How far the work on saves or an install is.
+    Step(Wait),
     Saves(Box<SavesNews>),
+    Installs(Box<InstallsNews>),
     Note {
         title: String,
         text: String,
@@ -212,29 +230,22 @@ pub struct View {
 pub struct Session {
     send: Sender<Ask>,
     lookups: Lookups,
-    /// The user wants the work on saves to stop.
+    /// The user wants the work on saves or the install to stop.
     stop: Arc<AtomicBool>,
 }
 
 impl Session {
     /// Also gives the settings as they were found. The window must start with these: it saves what it has.
     pub fn start(news: impl Fn(News) + Send + 'static) -> Result<(Self, Settings)> {
+        let core = Core::new(here::data_folder()?, &here::cache_folder()?, &here::home()?, None)?;
+        let found = core.settings.clone();
+        Ok((Self::with(core, news), found))
+    }
+
+    /// Starts the worker.
+    pub fn with(mut core: Core, news: impl Fn(News) + Send + 'static) -> Self {
         let (send, receive) = channel();
-        let data = here::data_folder()?;
-        let settings = Settings::load(&here::settings_file(&data))?;
-        let (lookups, found) = (Lookups::new(settings.lookups), settings.clone());
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut core = Core {
-            settings,
-            album: Album::new(&data, &here::cache_folder()?, &lookups),
-            lookups: lookups.clone(),
-            ring: Keyring::new(&data, &here::home()?),
-            data,
-            steam: None,
-            scans: Vec::new(),
-            installers: Arc::default(),
-            stop: stop.clone(),
-        };
+        let (lookups, stop) = (core.lookups.clone(), core.stop.clone());
         std::thread::spawn(move || {
             if let Some(report) = errand::take_report(&core.data) {
                 let title = if report.worked { "Done" } else { "That did not work" };
@@ -242,6 +253,7 @@ impl Session {
             }
             // Before anything can be started or looked at: saves may be only half in place.
             core.settle_quietly(&news);
+            core.settle_installs(&news);
             loop {
                 let ask = match receive.recv_timeout(LOOK_AGAIN) {
                     Ok(ask) => ask,
@@ -255,7 +267,7 @@ impl Session {
                 }
             }
         });
-        Ok((Self { send, lookups, stop }, found))
+        Self { send, lookups, stop }
     }
 
     /// The switch that all parts of the window share.
@@ -268,42 +280,107 @@ impl Session {
         if let Ask::Choose(settings) = &ask {
             self.lookups.turn(settings.lookups);
         }
-        if let Ask::Saves(ask) = &ask
-            && ask.busy().is_some()
-        {
+        let is_work = match &ask {
+            Ask::Saves(ask) => ask.busy().is_some(),
+            Ask::Installs(ask) => ask.busy().is_some(),
+            _ => false,
+        };
+        // A Cancel was meant for the work before.
+        if is_work {
             self.stop.store(false, Ordering::Relaxed);
         }
         let _ = self.send.send(ask);
     }
 
-    /// Cancels the work on saves, if it has not gone too far for that.
+    /// Cancels the work on saves or the install, if it has not gone too far for that.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
-/// Tells the window how far the work on saves is, and hears of Cancel.
-struct Teller<'a> {
+/// A step of work that takes a while.
+trait Stage: Copy {
+    fn can_stop(self) -> bool;
+    /// Whether this is as far as its part of the work gets.
+    fn is_full(self) -> bool;
+}
+
+impl Stage for Step {
+    fn can_stop(self) -> bool {
+        self.can_stop()
+    }
+
+    fn is_full(self) -> bool {
+        matches!(self, Self::Copying { done, all } | Self::Checking { done, all } | Self::Unpacking { done, all }
+            if done == all)
+    }
+}
+
+impl Stage for installs::Step {
+    fn can_stop(self) -> bool {
+        self.can_stop()
+    }
+
+    fn is_full(self) -> bool {
+        match self {
+            Self::Unpacking { done, all, file, files } => (done, file) == (all, files),
+            Self::Reading { done, all } => done == all,
+            _ => false,
+        }
+    }
+}
+
+/// What was told last: when, which part of the work, and whether that was at its end.
+type Told<S> = (Instant, Discriminant<S>, bool);
+
+/// Tells the window how far the work is, and hears of Cancel.
+struct Teller<'a, S> {
     news: &'a dyn Fn(News),
     stop: &'a AtomicBool,
-    is_restore: bool,
-    told: Cell<Option<(Instant, std::mem::Discriminant<Step>)>>,
+    pause: Duration,
+    /// The heading and the text for a step.
+    words: &'a dyn Fn(S) -> (String, String),
+    told: Cell<Option<Told<S>>>,
     was_stopped: Cell<bool>,
 }
 
-impl Watch for Teller<'_> {
-    fn step(&self, step: Step) -> Result<()> {
+impl<'a, S: Stage> Teller<'a, S> {
+    fn new(
+        news: &'a dyn Fn(News),
+        stop: &'a AtomicBool,
+        pause: Duration,
+        words: &'a dyn Fn(S) -> (String, String),
+    ) -> Self {
+        Self { news, stop, pause, words, told: Cell::new(None), was_stopped: Cell::new(false) }
+    }
+
+    fn tell(&self, step: S) -> Result<()> {
         if step.can_stop() && self.stop.load(Ordering::Relaxed) {
             self.was_stopped.set(true);
             return Err(Error::new("Cancelled"));
         }
-        let kind = std::mem::discriminant(&step);
-        let is_worth_it = |(then, before): (Instant, _)| before != kind || then.elapsed() > Duration::from_millis(100);
+        let (kind, is_full) = (discriminant(&step), step.is_full());
+        let is_worth_it =
+            |(then, before, was_full): Told<S>| before != kind || is_full && !was_full || then.elapsed() >= self.pause;
         if self.told.get().is_none_or(is_worth_it) {
-            self.told.set(Some((Instant::now(), kind)));
-            (self.news)(News::Step { text: saves::step_in_words(step, self.is_restore), can_stop: step.can_stop() });
+            self.told.set(Some((Instant::now(), kind, is_full)));
+            let (title, text) = (self.words)(step);
+            let title = if self.was_stopped.get() { CANCELLING.into() } else { title };
+            (self.news)(News::Step(Wait { title, text, can_stop: step.can_stop() }));
         }
         Ok(())
+    }
+}
+
+impl Watch for Teller<'_, Step> {
+    fn step(&self, step: Step) -> Result<()> {
+        self.tell(step)
+    }
+}
+
+impl installs::Watch for Teller<'_, installs::Step> {
+    fn step(&self, step: installs::Step) -> Result<()> {
+        self.tell(step)
     }
 }
 
@@ -316,7 +393,8 @@ impl Watch for Silent {
     }
 }
 
-struct Core {
+/// What the worker knows and works with.
+pub struct Core {
     data: PathBuf,
     settings: Settings,
     album: Album,
@@ -327,9 +405,32 @@ struct Core {
     /// Reading an installer takes a while, so each is only read once.
     installers: Arc<Memory>,
     stop: Arc<AtomicBool>,
+    /// How often progress is told at most.
+    pub pause: Duration,
+    /// How long a file must not have changed to count as copied.
+    pub settle: Duration,
 }
 
 impl Core {
+    /// `None` for Steam means that it is looked for when it is needed.
+    pub fn new(data: PathBuf, cache: &Path, home: &Path, steam: Option<Steam>) -> Result<Self> {
+        let settings = Settings::load(&here::settings_file(&data))?;
+        let lookups = Lookups::new(settings.lookups);
+        Ok(Self {
+            settings,
+            album: Album::new(&data, cache, &lookups),
+            lookups,
+            ring: Keyring::new(&data, home),
+            data,
+            steam,
+            scans: Vec::new(),
+            installers: Arc::default(),
+            stop: Arc::default(),
+            pause: PAUSE,
+            settle: ScanOptions::default().settle,
+        })
+    }
+
     fn answer(&mut self, ask: Ask, news: &dyn Fn(News)) -> Result<()> {
         match ask {
             Ask::Scan => self.rescan(news)?,
@@ -360,6 +461,10 @@ impl Core {
                 self.look_after(ask, news);
                 return Ok(());
             }
+            Ask::Installs(ask) => {
+                self.look_after_installs(ask, news);
+                return Ok(());
+            }
             Ask::Keyboard => return here::open_in_steam("steam://open/keyboard"),
         }
         news(News::View(Box::new(self.view()?)));
@@ -374,7 +479,8 @@ impl Core {
     }
 
     fn look(&mut self) {
-        let options = ScanOptions { installers: self.installers.clone(), ..ScanOptions::usual(&self.data) };
+        let (installers, settle) = (self.installers.clone(), self.settle);
+        let options = ScanOptions { installers, settle, ..ScanOptions::usual(&self.data) };
         self.scans = scan(&self.settings.folders, &options);
     }
 
@@ -616,7 +722,8 @@ impl Core {
         let words = |e: Error| e.to_string();
         let stop = self.stop.clone();
         let is_restore = matches!(ask, SavesAsk::Restore { .. } | SavesAsk::Settle);
-        let teller = Teller { news, stop: &stop, is_restore, told: Cell::default(), was_stopped: Cell::default() };
+        let in_words = |step| (saves::step_in_words(step, is_restore), String::new());
+        let teller = Teller::new(news, &stop, self.pause, &in_words);
         let is_lookup = ask.busy().is_none();
         let again = ask.clone();
         // The game it was about, the heading and the text.
@@ -790,13 +897,90 @@ impl Core {
         }
         // Nobody can cancel this: it puts saves back.
         let never = AtomicBool::new(false);
-        let teller =
-            Teller { news, stop: &never, is_restore: true, told: Cell::default(), was_stopped: Cell::default() };
+        let words = |step| (saves::step_in_words(step, true), String::new());
+        let teller = Teller::new(news, &never, self.pause, &words);
         let text = self.settle(&teller).map_or_else(|e| vec![e.to_string()], |(text, _)| text);
         news(News::Busy(None));
         if !text.is_empty() {
             news(News::Note { title: "An unfinished restore".into(), text: text.join("\n") });
         }
+    }
+
+    fn installs(&self) -> Installs<'_> {
+        Installs { data: &self.data, folders: &self.settings.folders, free: &free_space, now: &SystemTime::now }
+    }
+
+    /// Most people never install anything here. Then not even a file for the lock has to be made.
+    fn has_installs(&self) -> bool {
+        !matches!(std::fs::exists(self.data.join("installs")), Ok(false))
+    }
+
+    /// Clears up after interrupted installs when MachineCove opens. Does nothing while another copy is at work.
+    fn settle_installs(&self, news: &dyn Fn(News)) {
+        if !self.has_installs() {
+            return;
+        }
+        // There is nothing to cancel here.
+        let never = AtomicBool::new(false);
+        let words = |step| (pages::step_in_words(step), String::new());
+        let teller = Teller::new(news, &never, self.pause, &words);
+        let text: Vec<String> = match self.installs().settle(&teller) {
+            Ok(all) => all.iter().filter_map(pages::settled_in_words).collect(),
+            Err(e) => vec![pages::whole(&e.to_string())],
+        };
+        news(News::Busy(None));
+        if !text.is_empty() {
+            news(News::Note { title: "An unfinished install".into(), text: text.join("\n") });
+        }
+    }
+
+    /// Everything about installs. Answers in every case, because a page may be waiting for it. Panics over a damaged
+    /// installer never get here: the engine makes errors of them.
+    fn look_after_installs(&mut self, ask: InstallsAsk, news: &dyn Fn(News)) {
+        let say = |what: InstallsNews| news(News::Installs(Box::new(what)));
+        let stop = self.stop.clone();
+        let answer = match ask {
+            InstallsAsk::Outlook(order) => {
+                let outlook = self.installs().outlook(&order).map_err(|e| e.to_string());
+                return say(InstallsNews::Outlook(order, outlook));
+            }
+            InstallsAsk::Unsettled => return say(InstallsNews::Unsettled(self.unsettled())),
+            InstallsAsk::Install(order) => {
+                let words = |step| (pages::heading(&order), pages::step_in_words(step));
+                let teller = Teller::new(news, &stop, self.pause, &words);
+                match self.installs().install(&order, &teller) {
+                    // The window ticks the game first, and then asks for the end.
+                    Ok(done) => return say(InstallsNews::Installed(Finished::new(done, &order))),
+                    Err(e) if teller.was_stopped.get() => return say(InstallsNews::cancelled(&e.to_string())),
+                    Err(e) => InstallsNews::failed(&e.to_string()),
+                }
+            }
+            InstallsAsk::End(finished) => InstallsNews::End(finished),
+            InstallsAsk::Decide(id, decision) => {
+                let words = |step| (pages::step_in_words(step), String::new());
+                let teller = Teller::new(news, &stop, self.pause, &words);
+                let done = self.installs().decide(&id, decision, &teller);
+                done.map_or_else(|e| InstallsNews::failed(&e.to_string()), |()| InstallsNews::decided(decision))
+            }
+        };
+        // First the list as it is now, so that the page behind the answer does not show what is over.
+        let shown = self.rescan(news).and_then(|()| self.view());
+        let shown = shown.map(|view| news(News::View(Box::new(view))));
+        say(InstallsNews::Unsettled(self.unsettled()));
+        say(answer);
+        if let Err(e) = shown {
+            news(News::Note { title: "That did not work".into(), text: e.to_string() });
+        }
+    }
+
+    /// Empty while another copy is at work, because what it does would look like something interrupted. If the records
+    /// cannot be read, the user was told so when MachineCove opened.
+    fn unsettled(&self) -> Vec<Unsettled> {
+        let installs = self.installs();
+        if !self.has_installs() || installs.is_busy() {
+            return Vec::new();
+        }
+        installs.look().unwrap_or_default()
     }
 
     fn run(&mut self, errand: &Errand, news: &dyn Fn(News)) -> Result<()> {
@@ -855,7 +1039,7 @@ fn folder_of(file: &Path) -> std::path::Display<'_> {
 }
 
 /// The download of the list, which the user can leave at any time. It then ends by itself, and nobody hears of it.
-struct Leavable<'a>(&'a Teller<'a>);
+struct Leavable<'a>(&'a Teller<'a, Step>);
 
 impl Download for Leavable<'_> {
     fn get(&self, url: &str, limit: u64) -> Result<Option<Vec<u8>>> {
@@ -863,7 +1047,7 @@ impl Download for Leavable<'_> {
         let url = url.to_string();
         std::thread::spawn(move || send.send(machinecove_engine::saves::list::web().get(&url, limit)));
         loop {
-            (self.0.news)(News::Step { text: "Getting the list".into(), can_stop: true });
+            (self.0.news)(News::Step(Wait { can_stop: true, .."Getting the list".into() }));
             match receive.recv_timeout(Duration::from_millis(200)) {
                 Ok(done) => return done,
                 Err(RecvTimeoutError::Timeout) if self.0.stop.load(Ordering::Relaxed) => {
@@ -1144,5 +1328,40 @@ mod tests {
         let lock = std::fs::File::create(data.join("installs.lock")).unwrap();
         lock.try_lock().unwrap();
         assert!(will_change(&look()));
+    }
+
+    /// A large install asks thousands of times each second.
+    #[test]
+    fn progress_does_not_flood_the_window_and_its_end_is_always_told() {
+        let (told, stop) = (std::cell::RefCell::new(Vec::new()), AtomicBool::new(false));
+        let news = |news| {
+            let News::Step(step) = news else { panic!("{news:?}") };
+            told.borrow_mut().push(step.text);
+        };
+        let words = |step| (String::new(), format!("{step:?}"));
+        let teller = Teller::new(&news, &stop, Duration::from_secs(3600), &words);
+        const ALL: u64 = 100_000;
+        for done in 0..=ALL {
+            installs::Watch::step(&teller, installs::Step::Unpacking { done, all: ALL, file: 1, files: 1 }).unwrap();
+        }
+        // Empty files at the end add no bytes.
+        installs::Watch::step(&teller, installs::Step::Unpacking { done: ALL, all: ALL, file: 1, files: 1 }).unwrap();
+        installs::Watch::step(&teller, installs::Step::Writing).unwrap();
+        let told = told.take();
+        assert_eq!(told.len(), 3, "{told:?}");
+        assert!(told[0].contains("done: 0") && told[1].contains("done: 100000") && told[2] == "Writing", "{told:?}");
+    }
+
+    #[test]
+    fn cancel_is_heard_only_where_the_work_can_stop() {
+        let stop = AtomicBool::new(true);
+        let (news, words) = (|_| (), |step| (format!("{step:?}"), String::new()));
+        let teller = Teller::new(&news, &stop, Duration::ZERO, &words);
+        assert!(installs::Watch::step(&teller, installs::Step::Placing).is_ok() && !teller.was_stopped.get());
+        assert!(installs::Watch::step(&teller, installs::Step::Writing).is_err() && teller.was_stopped.get());
+        assert!(installs::Watch::step(&teller, installs::Step::CleaningUp).is_ok());
+        let words = |step| (format!("{step:?}"), String::new());
+        let teller = Teller::new(&news, &stop, Duration::ZERO, &words);
+        assert!(Watch::step(&teller, Step::Swapping).is_ok() && Watch::step(&teller, Step::Looking).is_err());
     }
 }

@@ -112,8 +112,19 @@ pub struct Kept {
     pub sha256: String,
 }
 
-/// Writes all files and folders into this one, never over anything. `progress` is how many bytes are done already, and
-/// how many there are in all. For several installers, call it once for each, with the same folder.
+/// How far the work on a whole game is, which may come in several installers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    /// Bytes that are written, and bytes in all.
+    pub done: u64,
+    pub all: u64,
+    /// How many files were begun, and how many there are.
+    pub file: usize,
+    pub files: usize,
+}
+
+/// Writes all files and folders into this one, never over anything. `progress` is what is done already. For several
+/// installers, call it once for each, with the same folder.
 ///
 /// After an error, or a panic of the watcher, what was written so far is still there. The caller removes it. Nothing is
 /// synced to the drive. Use an installer for one call at a time.
@@ -121,7 +132,7 @@ pub fn unpack(
     installer: &OpenInstaller,
     contents: &Contents,
     into: &Tree,
-    progress: (u64, u64),
+    progress: Progress,
     watch: &dyn Watch,
 ) -> Result<Vec<Kept>, Error> {
     installer.check()?;
@@ -131,8 +142,7 @@ pub fn unpack(
     let wanted = wanted(&files)?;
 
     let create = |path: &str| into.create(path, RIGHTS);
-    let (done, all) = progress;
-    let writer = Writer { into, create: &create, watch, done, all, folders: HashSet::new() };
+    let writer = Writer { into, create: &create, watch, progress, folders: HashSet::new() };
     let read = |outlet: &Outlet| read_entries(installer, &wanted, outlet);
     match side_by_side(read, writer, &files, &contents.folders) {
         Ok(kept) => installer.check().map(|()| kept),
@@ -342,8 +352,7 @@ struct Writer<'a> {
     into: &'a Tree,
     create: &'a dyn Fn(&str) -> io::Result<File>,
     watch: &'a dyn Watch,
-    done: u64,
-    all: u64,
+    progress: Progress,
     /// Those that are known to be there.
     folders: HashSet<String>,
 }
@@ -359,7 +368,8 @@ impl Writer<'_> {
     }
 
     fn tell(&self) -> Result<(), Failure> {
-        self.watch.step(Step::Unpacking { done: self.done, all: self.all }).map_err(Failure::Here)
+        let Progress { done, all, file, files } = self.progress;
+        self.watch.step(Step::Unpacking { done, all, file, files }).map_err(Failure::Here)
     }
 
     /// Makes it with all that it is in.
@@ -377,6 +387,7 @@ impl Writer<'_> {
     }
 
     fn write(&mut self, file: &Item, inlet: &Inlet) -> Result<Kept, Failure> {
+        self.progress.file += 1;
         if let Some((folder, _)) = file.path.rsplit_once('/') {
             self.make_folder(folder)?;
         }
@@ -400,7 +411,7 @@ impl Writer<'_> {
                 if let Some(md5) = &mut md5 {
                     md5.update(&piece);
                 }
-                self.done += length;
+                self.progress.done += length;
                 size += length;
             }
             if left > 0 {
@@ -505,7 +516,8 @@ mod tests {
         let file = Item { path: "a".into(), size: part.size, checksum: String::new(), stored };
         let create = |_: &str| create(&into);
         let watch = Stop(Cell::new(steps));
-        let writer = Writer { into: &into, create: &create, watch: &watch, done: 0, all: 0, folders: HashSet::new() };
+        let progress = Progress { done: 0, all: 0, file: 0, files: 0 };
+        let writer = Writer { into: &into, create: &create, watch: &watch, progress, folders: HashSet::new() };
         match side_by_side(read, writer, &[&file], &[]) {
             Err(Failure::Installer(e)) => format!("installer: {e}"),
             Err(Failure::Here(e)) => e.to_string(),

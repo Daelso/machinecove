@@ -3,7 +3,6 @@
 mod covers;
 mod finder;
 mod grid;
-#[cfg_attr(not(test), expect(dead_code, reason = "the worker does not answer these pages yet"))]
 mod installs;
 mod intro;
 mod menu;
@@ -22,7 +21,7 @@ use machinecove_engine::key::Keyring;
 use machinecove_engine::{Error, Result, here};
 use pad::Action;
 use session::{Ask, Session};
-use slint::{ComponentHandle, Timer, TimerMode};
+use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -131,7 +130,7 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
         Loader::start(album.clone(), &lookups, |request, picture| later(move |w| w.show_picture(&request, picture)));
     let ring = Keyring::new(&data, &here::home()?);
     let finder = Finder::start(album, ring, &lookups, |ticket, found| later(move |w| w.found(ticket, found)));
-    WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(&app, session, settings, loader, pictures, finder)));
+    WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(app.as_weak(), session, settings, loader, pictures, finder)));
     with_window(Window::layout);
     connect(&app);
 
@@ -173,6 +172,11 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
 }
 
 fn connect(app: &App) {
+    app.window().on_close_requested(|| {
+        let mut may_close = true;
+        with_window(|w| may_close = w.may_close());
+        if may_close { CloseRequestResponse::HideWindow } else { CloseRequestResponse::KeepWindowShown }
+    });
     app.on_resized(|| later(Window::resized));
     let weak = app.as_weak();
     app.on_pressed(move |key| {
