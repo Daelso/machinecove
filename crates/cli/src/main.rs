@@ -13,8 +13,9 @@ use machinecove_engine::launcher;
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, FileChange, Options, Plan, TakeOver};
 use machinecove_engine::scan::{Found, ScanOptions, ScanResult, scan};
+use machinecove_engine::settings::Settings;
 use machinecove_engine::steam::{Steam, Tool, User};
-use machinecove_engine::web::Web;
+use machinecove_engine::web::{Lookups, Web};
 use machinecove_engine::{Error, Result};
 use std::io::{IsTerminal, stdin};
 use std::path::{Path, PathBuf};
@@ -247,11 +248,13 @@ impl Desk {
     fn open(place: &Place, user: Option<&str>) -> Result<Self> {
         let (data, steam) = (here::data_folder()?, find_steam(place)?);
         let users = steam.users()?;
+        // Settings that cannot be read may hold a no.
+        let lookups = Lookups::new(Settings::load(&here::settings_file(&data)).is_ok_and(|s| s.lookups));
         Ok(Self {
             user: pick_user(&users, user, Library::load(&cove::library(&data))?.last_user)?.clone(),
-            album: Album::new(&data, &here::cache_folder()?),
+            album: Album::new(&data, &here::cache_folder()?, &lookups),
             control: LinuxSteam::new(&steam.root),
-            web: Web::brief(),
+            web: Web::brief(&lookups),
             users,
             steam,
             data,

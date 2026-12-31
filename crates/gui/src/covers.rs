@@ -3,7 +3,7 @@
 use image::imageops::FilterType;
 use machinecove_engine::album::Album;
 use machinecove_engine::art::{Look, picked};
-use machinecove_engine::web::{Download, Web};
+use machinecove_engine::web::{Download, Lookups, Web};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::collections::HashMap;
 use std::fs;
@@ -56,12 +56,17 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn start(album: Album, done: impl Fn(Request, Option<Picture>) + Send + Sync + 'static) -> Self {
+    pub fn start(
+        album: Album,
+        lookups: &Lookups,
+        done: impl Fn(Request, Option<Picture>) + Send + Sync + 'static,
+    ) -> Self {
         let (send, receive) = channel();
         let receive: Arc<Mutex<Receiver<Request>>> = Arc::new(Mutex::new(receive));
         let (done, held) = (Arc::new(done), Arc::new(Mutex::new(HashMap::new())));
         for _ in 0..4 {
             let (receive, done, album, held) = (receive.clone(), done.clone(), album.clone(), held.clone());
+            let lookups = lookups.clone();
             std::thread::spawn(move || {
                 loop {
                     let next = receive.lock().ok().and_then(|r| r.recv().ok());
@@ -69,7 +74,8 @@ impl Loader {
                     if !request.wanted.load(Ordering::Relaxed) {
                         continue;
                     }
-                    let picture = bytes(&request.source, &album, &held).and_then(|b| decode(&b, request.size));
+                    let picture = bytes(&request.source, &album, &Web::brief(&lookups), &held)
+                        .and_then(|b| decode(&b, request.size));
                     done(request, picture);
                 }
             });
@@ -84,17 +90,17 @@ impl Loader {
 
 type Held = Mutex<HashMap<String, Arc<Vec<u8>>>>;
 
-fn bytes(source: &Source, album: &Album, held: &Held) -> Option<Arc<Vec<u8>>> {
+fn bytes(source: &Source, album: &Album, web: &Web, held: &Held) -> Option<Arc<Vec<u8>>> {
     Some(Arc::new(match source {
         Source::None => return None,
         Source::File(path, _) => fs::read(path).ok()?,
         Source::Local(path) => picked::from_file(path).ok()?,
-        Source::Game { title, look } => album.cover(title, look, &Web::brief())?,
+        Source::Game { title, look } => album.cover(title, look, web)?,
         Source::Web(url) => {
             if let Some(bytes) = held.lock().ok().and_then(|h| h.get(url).cloned()) {
                 return Some(bytes);
             }
-            let bytes = Arc::new(Web::brief().get(url, picked::LARGEST).ok()??);
+            let bytes = Arc::new(web.get(url, picked::LARGEST).ok()??);
             if let Ok(mut held) = held.lock() {
                 if held.values().map(|b| b.len()).sum::<usize>() + bytes.len() > HELD {
                     held.clear();

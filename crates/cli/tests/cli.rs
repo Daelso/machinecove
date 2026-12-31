@@ -3,8 +3,10 @@
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, write};
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 struct Demo {
     dir: tempfile::TempDir,
@@ -35,7 +37,7 @@ impl Demo {
             .env("MACHINECOVE_OFFLINE", "1")
             .env_remove("XDG_DATA_HOME")
             .env_remove("XDG_CACHE_HOME")
-            .stdin(std::process::Stdio::null());
+            .stdin(Stdio::null());
         command
     }
 
@@ -205,6 +207,30 @@ fn apply_undo_and_restore_work_around_a_running_steam() {
     fs::write(&shortcuts, "ruined").unwrap();
     demo.ok(&["restore", "1", "--yes"]);
     assert_eq!(fs::read(&shortcuts).unwrap(), original);
+
+    // The switch in the window counts here too. Settings that cannot be read may hold a no.
+    let settings = demo.dir.path().join("home/.local/share/machinecove/settings.json");
+    for (text, asks) in [(r#"{"version":1,"lookups":false}"#, false), ("damaged", false), (r#"{"version":1}"#, true)] {
+        fs::write(&settings, text).unwrap();
+        let web = TcpListener::bind("127.0.0.1:0").unwrap();
+        web.set_nonblocking(true).unwrap();
+        let mut apply = demo.command(&["apply", "Games", "--settle", "0", "--yes"]);
+        apply.env_remove("MACHINECOVE_OFFLINE");
+        apply.env("MACHINECOVE_PRETEND_WEB", web.local_addr().unwrap().port().to_string());
+        let mut child = apply.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut asked = false;
+        let done = loop {
+            // Hangs up at once, like a site that is down.
+            asked |= web.accept().is_ok();
+            if let Some(done) = child.try_wait().unwrap() {
+                break done;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(done.success(), "{text}");
+        assert_eq!(asked, asks, "{text}");
+        demo.ok(&["undo", "--yes"]);
+    }
 }
 
 #[test]
@@ -268,7 +294,7 @@ fn an_appimage_asks_for_its_own_kind_of_update() {
     let mut update = demo.command(&["update", "--check"]);
     update.env("MACHINECOVE_UPDATE_URL", url);
     update.env("APPIMAGE", demo.dir.path().join("M.AppImage")).env("APPDIR", program.parent().unwrap());
-    let mut update = update.stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut update = update.stderr(Stdio::null()).spawn().unwrap();
     assert!(asked.join().unwrap().starts_with("GET /latest-appimage.json "));
     let _ = update.kill();
     let _ = update.wait();

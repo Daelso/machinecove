@@ -200,8 +200,16 @@ impl Window {
 
     fn save(&mut self, settings: Settings) {
         self.behind |= settings.folders != self.view.settings.folders;
+        let looks_again = settings.lookups && !self.view.settings.lookups;
         self.view.settings = settings.clone();
         self.session.ask(Ask::Choose(settings));
+        if looks_again {
+            // What could not be found before is worth another try.
+            for entry in self.entries.iter().filter(|e| matches!(e.source, Source::Game { .. })) {
+                self.asked.remove(&entry.key);
+            }
+            self.refresh();
+        }
     }
 
     // ---- the panel

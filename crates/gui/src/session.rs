@@ -17,7 +17,7 @@ use machinecove_engine::plan::{Change, Plan, Status};
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
 use machinecove_engine::settings::Settings;
 use machinecove_engine::steam::{Steam, Tool};
-use machinecove_engine::web::{Download, Trouble, Web};
+use machinecove_engine::web::{Download, Lookups, Trouble, Web};
 use machinecove_engine::{Error, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -163,15 +163,19 @@ pub struct View {
 
 pub struct Session {
     send: Sender<Ask>,
+    lookups: Lookups,
 }
 
 impl Session {
     pub fn start(news: impl Fn(News) + Send + 'static) -> Result<Self> {
         let (send, receive) = channel();
         let data = here::data_folder()?;
+        let settings = Settings::load(&here::settings_file(&data))?;
+        let lookups = Lookups::new(settings.lookups);
         let mut core = Core {
-            settings: Settings::load(&here::settings_file(&data))?,
-            album: Album::new(&data, &here::cache_folder()?),
+            settings,
+            album: Album::new(&data, &here::cache_folder()?, &lookups),
+            lookups: lookups.clone(),
             ring: Keyring::new(&data, &here::home()?),
             data,
             steam: None,
@@ -195,10 +199,19 @@ impl Session {
                 }
             }
         });
-        Ok(Self { send })
+        Ok(Self { send, lookups })
+    }
+
+    /// The switch that all parts of the window share.
+    pub fn lookups(&self) -> &Lookups {
+        &self.lookups
     }
 
     pub fn ask(&self, ask: Ask) {
+        // At once, and not after whatever the worker is busy with.
+        if let Ask::Choose(settings) = &ask {
+            self.lookups.turn(settings.lookups);
+        }
         let _ = self.send.send(ask);
     }
 }
@@ -207,6 +220,7 @@ struct Core {
     data: PathBuf,
     settings: Settings,
     album: Album,
+    lookups: Lookups,
     ring: Keyring,
     steam: Option<Steam>,
     scans: Vec<ScanResult>,
@@ -272,7 +286,7 @@ impl Core {
     fn with_cove<T>(&mut self, f: impl FnOnce(&Self, &Cove) -> Result<T>) -> Result<T> {
         let steam = self.steam()?;
         let (user, control) = (self.user(&steam)?, LinuxSteam::new(&steam.root));
-        let (album, web) = (self.album.clone(), Web::brief());
+        let (album, web) = (self.album.clone(), Web::brief(&self.lookups));
         f(self, &Cove { steam: &steam, user, data: &self.data, album: &album, web: &web, control: &control })
     }
 
@@ -362,7 +376,7 @@ impl Core {
             Wear::Painted => Pick::Painted,
             Wear::File(path) => Pick::Picked(shelf.keep(&picked::from_file(path)?)?),
             Wear::Web(url) => {
-                let bytes = Web::brief().get(url, picked::LARGEST);
+                let bytes = Web::brief(&self.lookups).get(url, picked::LARGEST);
                 let bytes =
                     bytes.map_err(|_| Error::new("The picture could not be fetched. Try again in a moment."))?;
                 Pick::Picked(shelf.keep(&bytes.ok_or_else(|| Error::new("This picture is no longer there."))?)?)
@@ -386,7 +400,11 @@ impl Core {
                 }
                 Dressed::Done { shown, offline } => {
                     let first = if shown { "Steam shows it now." } else { "Steam shows it after its next start." };
-                    let rest = if offline { " Other pictures of this game follow once there is internet." } else { "" };
+                    let rest = match (offline, core.lookups.are_on()) {
+                        (false, _) => "",
+                        (true, true) => " Other pictures of this game follow once there is internet.",
+                        (true, false) => " Looking online is off, so no other pictures were looked for.",
+                    };
                     format!("{first}{rest}")
                 }
             })
@@ -394,8 +412,13 @@ impl Core {
     }
 
     fn take_key(&self, news: &dyn Fn(News)) {
+        if !self.lookups.are_on() {
+            let text = "Turn on \"Look for pictures online\" in the menu first. The key is tried there.".into();
+            news(News::Key { has_key: self.ring.key().is_some(), title: "Looking online is off".into(), text });
+            return;
+        }
         news(News::Busy(Some("Trying the key".into())));
-        let result = self.ring.adopt(&Web::brief());
+        let result = self.ring.adopt(&Web::brief(&self.lookups));
         news(News::Busy(None));
         let (title, text) = match result {
             Ok(Adopted::Yes) => (

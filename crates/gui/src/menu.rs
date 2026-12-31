@@ -227,6 +227,13 @@ fn main_menu(view: &View) -> Sheet {
             save(&view.settings, 0, |s| s.remove_missing = !on),
         ));
     }
+    let on = view.settings.lookups;
+    let detail = match (on, view.has_key) {
+        (true, true) => "Sends the titles of your games to Steam's store and SteamGridDB",
+        (true, false) => "Sends the titles of your games to Steam's store",
+        (false, _) => "Off. New games get painted ones",
+    };
+    rows.push(Row::choice("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
     let key = if view.has_key { "In use" } else { "For more pictures" };
     rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
     if !view.undo.is_empty() {
@@ -566,6 +573,18 @@ mod tests {
                 (s.rows[1].detail.as_str(), &s.rows[1].act),
                 (words, &Act::Open(Page::Cover("/games/Ox".into())))
             );
+        }
+    }
+
+    #[test]
+    fn looking_online_can_be_turned_off_and_on() {
+        let mut v = view(entry(State::Managed, true));
+        for on in [true, false] {
+            let s = sheet(&Page::Main, &v).unwrap();
+            let row = s.rows.iter().find(|r| r.label == "Look for pictures online").unwrap();
+            let (settings, back) = saved(row);
+            assert_eq!((row.chosen, settings.lookups, back), (Some(on), !on, 0));
+            v.settings = settings.clone();
         }
     }
 

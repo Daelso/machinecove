@@ -6,7 +6,7 @@ use machinecove_engine::album::{Album, Titled};
 use machinecove_engine::art::{Kind, Look, Match, Pick, inside, painted};
 use machinecove_engine::key::Key;
 use machinecove_engine::steam::Steam;
-use machinecove_engine::web::{Download, Reply, Trouble};
+use machinecove_engine::web::{Download, Lookups, Reply, Trouble};
 use machinecove_engine::{Error, Result};
 use machinecove_testkit::{FakeExe, FakeSteam, RECENT_USER, write};
 use std::collections::BTreeMap;
@@ -92,6 +92,7 @@ impl Download for Net {
 const ALL: [&str; 5] = ["grids", "wide", "heroes", "logos", "icons"];
 
 struct World {
+    lookups: Lookups,
     dir: tempfile::TempDir,
     steam: Steam,
     grid: PathBuf,
@@ -104,7 +105,14 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeSteam::create(&dir.path().join("Steam")).unwrap();
         let grid = fake.shortcuts(RECENT_USER).with_file_name("grid");
-        Self { steam: Steam::open(&fake.root).unwrap(), grid, dir, exe: None, look: Look::default() }
+        Self {
+            steam: Steam::open(&fake.root).unwrap(),
+            grid,
+            dir,
+            exe: None,
+            look: Look::default(),
+            lookups: Lookups::new(true),
+        }
     }
 
     fn with_key() -> Self {
@@ -118,7 +126,7 @@ impl World {
     }
 
     fn album(&self) -> Album {
-        Album::new(self.dir.path(), &self.dir.path().join("cache"))
+        Album::new(self.dir.path(), &self.dir.path().join("cache"), &self.lookups)
     }
 
     fn game(&self, title: &str) -> [Titled; 1] {
@@ -335,6 +343,81 @@ fn a_picked_or_painted_cover_still_gets_the_rest() {
     w.look.cover = Some(Pick::Painted);
     w.illustrate("Hidden Gem", &net(&ALL));
     assert!(!w.is_green("99p") && w.is_green("99_hero") && w.is_green("99_icon"));
+}
+
+// ---- looking online is turned off
+
+#[test]
+fn while_looking_is_off_nothing_is_asked_and_new_games_are_painted() {
+    let mut w = World::with_key();
+    w.lookups.turn(false);
+    let web = net(&ALL);
+    assert_eq!(w.illustrate("Darkwood", &web), 1);
+    assert_eq!(web.asked.lock().unwrap().len(), 0, "no title may leave this computer");
+    assert_eq!(w.names(), ["99.png", "99_hero.png", "99_icon.png", "99p.png"]);
+    assert_eq!(w.album().cover("Darkwood", &Look::default(), &web), None);
+    assert!(!w.wants("Darkwood"), "only looking online could bring more");
+    // A new title is painted again, once.
+    assert_eq!(w.illustrate("Dark Wood 2", &web), 1);
+    assert!(!w.wants("Dark Wood 2"));
+
+    // The user's own cover gets painted pictures around it.
+    fs::remove_dir_all(&w.grid).unwrap();
+    fs::remove_file(w.dir.path().join("pictures.json")).unwrap();
+    let shelf = w.album().shelf().keep(&plain(600, 900, [0, 0, 200])).unwrap();
+    w.look.cover = Some(Pick::Picked(shelf));
+    assert_eq!(w.illustrate("Darkwood", &web), 1);
+    assert!(w.names().iter().any(|n| n == "99_hero.png") && w.names().iter().any(|n| n == "99_icon.png"));
+    assert!(!w.wants("Darkwood"));
+    assert_eq!(web.asked.lock().unwrap().len(), 0);
+
+    // Back on, the real ones take their place and the pick stays.
+    w.lookups.turn(true);
+    assert!(w.wants("Darkwood"));
+    w.illustrate("Darkwood", &web);
+    assert!(w.is_green("99_hero") && w.is_green("99_icon") && !w.is_green("99p"));
+    assert!(!w.wants("Darkwood"));
+}
+
+#[test]
+fn turning_looking_off_loses_no_picture_and_turning_it_on_catches_up() {
+    let w = World::with_key();
+    w.illustrate("Hidden Gem", &net(&ALL));
+    let found = w.files();
+    w.lookups.turn(false);
+    assert!(!w.wants("Hidden Gem") && !w.wants("Hidden Gem II"), "a found picture is better than a painted one");
+    assert_eq!(w.illustrate("Hidden Gem II", &net(&ALL)), 0);
+    assert_eq!(w.files(), found);
+    w.lookups.turn(true);
+    assert!(w.wants("Hidden Gem II"));
+
+    // A game that was painted meanwhile.
+    let w = World::with_key();
+    w.lookups.turn(false);
+    w.illustrate("Hidden Gem", &net(&ALL));
+    w.lookups.turn(true);
+    assert_eq!(w.illustrate("Hidden Gem", &net(&ALL)), 1);
+    assert!(w.is_green("99p") && w.is_green("99_hero") && !w.wants("Hidden Gem"));
+}
+
+#[test]
+fn older_games_with_gaps_do_not_ask_while_looking_is_off() {
+    let w = World::new();
+    w.as_before("Darkwood", &net(&[]));
+    w.lookups.turn(false);
+    assert!(!w.wants("Darkwood"));
+    w.lookups.turn(true);
+    assert!(w.wants("Darkwood"));
+}
+
+#[test]
+fn a_cover_can_still_be_changed_to_a_painted_one_while_looking_is_off() {
+    let mut w = World::with_key();
+    w.illustrate("Hidden Gem", &net(&ALL));
+    w.lookups.turn(false);
+    w.look.store = Some(Match::Nothing);
+    assert_eq!(w.illustrate("Hidden Gem", &net(&ALL)), 1);
+    assert!(!w.is_green("99p") && !w.wants("Hidden Gem"));
 }
 
 // ---- icons
