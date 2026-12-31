@@ -17,10 +17,16 @@ use crate::{
     version::InnoVersion,
 };
 
+/// MachineCove: how much one header stream may unpack to. All of it is kept in memory, and a few
+/// kilobytes can unpack to any size.
+const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
+
 pub struct InnoStreamReader<R: Read> {
     inner: Decoder<InnoBlockReader<Take<R>>>,
     compression: Compression,
     inno_version: InnoVersion,
+    /// MachineCove: how much was unpacked so far.
+    unpacked: u64,
 }
 
 impl<R: Read> InnoStreamReader<R> {
@@ -43,6 +49,7 @@ impl<R: Read> InnoStreamReader<R> {
             },
             compression,
             inno_version: version,
+            unpacked: 0,
         })
     }
 
@@ -158,7 +165,16 @@ impl<R: Read> InnoStreamReader<R> {
 
 impl<R: Read> Read for InnoStreamReader<R> {
     fn read(&mut self, dest: &mut [u8]) -> Result<usize> {
-        self.inner.read(dest)
+        let read = self.inner.read(dest)?;
+        // MachineCove: a limit.
+        self.unpacked += read as u64;
+        if self.unpacked > MAX_UNPACKED {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "a header stream unpacks to more than 64 MB",
+            ));
+        }
+        Ok(read)
     }
 }
 

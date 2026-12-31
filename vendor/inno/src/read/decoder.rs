@@ -3,7 +3,7 @@ use std::io;
 use flate2::read::ZlibDecoder;
 use lzma_rust2::LzmaReader;
 
-use crate::LzmaStreamHeader;
+use crate::{LzmaStreamHeader, lzma_stream_header::check_dictionary_size};
 
 pub enum Decoder<R: io::Read> {
     Stored(R),
@@ -14,6 +14,8 @@ pub enum Decoder<R: io::Read> {
 impl<R: io::Read> Decoder<R> {
     /// Creates a new LZMA1 decoder from a reader and an [`LzmaStreamHeader`].
     pub fn new_lzma1(reader: R, header: LzmaStreamHeader) -> lzma_rust2::Result<Self> {
+        // MachineCove: a limit.
+        check_dictionary_size(header.dictionary_size())?;
         LzmaReader::new_with_props(
             reader,
             u64::MAX,

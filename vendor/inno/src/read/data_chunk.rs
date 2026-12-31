@@ -4,7 +4,7 @@ use std::{
 };
 
 use flate2::read::ZlibDecoder;
-use lzma_rust2::{DICT_SIZE_MAX, Lzma2Reader, LzmaReader};
+use lzma_rust2::{Lzma2Reader, LzmaReader};
 use zerocopy::{KnownLayout, TryFromBytes};
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     encryption::{Decrypt, DecryptionKey},
     error::{InnoError, InnoResult},
     header::Compression,
-    lzma_stream_header::LzmaStreamHeader,
+    lzma_stream_header::{LzmaStreamHeader, check_dictionary_size},
     read::{DataSource, bzip2::Bzip2Decoder, chunk::Chunk},
 };
 
@@ -94,12 +94,8 @@ fn read_lzma1_start<R: Read>(
             "invalid LZMA properties",
         ));
     }
-    if header.dictionary_size() > DICT_SIZE_MAX {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            "invalid LZMA dictionary size",
-        ));
-    }
+    // MachineCove: a lower limit than the one of `LzmaReader`.
+    check_dictionary_size(header.dictionary_size())?;
 
     let mut range_coder = [0; RANGE_CODER_INIT];
     reader.read_exact(&mut range_coder)?;
@@ -123,12 +119,15 @@ fn read_lzma2_dict_size<R: Read>(reader: &mut R) -> io::Result<u32> {
             "invalid LZMA2 dictionary size",
         ));
     }
-    Ok(if prop == 40 {
+    let size = if prop == 40 {
         u32::MAX
     } else {
         let base = 2 | u32::from(prop & 1);
         base << (u32::from(prop) / 2 + 11)
-    })
+    };
+    // MachineCove: a limit.
+    check_dictionary_size(size)?;
+    Ok(size)
 }
 
 /// Returns the error for a source that an earlier failure took with it.

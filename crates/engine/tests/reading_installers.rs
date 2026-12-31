@@ -9,7 +9,11 @@ use inno::version::{InnoVersion, VersionVariant};
 use machinecove_testkit::setup::{FakeEntry, FakeSetup, LOCAL_MACHINE, When};
 use md5::{Digest, Md5};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek};
+use std::io::{BufReader, Cursor, Read, Seek};
+
+const GIB: u32 = 1 << 30;
+/// How much each of the two header streams may unpack to.
+const HEADER_LIMIT: usize = 64 * 1024 * 1024;
 
 type Opened = Inno<BufReader<File>>;
 
@@ -358,4 +362,63 @@ fn a_damaged_installer_can_be_written() {
     let folder = tempfile::tempdir().unwrap();
     let mut inno = Inno::open(built.write(folder.path(), "setup").unwrap()).unwrap();
     assert!(stored(&mut inno).is_err());
+}
+
+/// Opens an installer without slices from memory, and gives the reason if that fails.
+fn read(setup: &FakeSetup) -> Result<Inno<Cursor<Vec<u8>>>, String> {
+    let exe = setup.build().exe;
+    // Whatever it unpacks to, it is small itself.
+    assert!(exe.len() < 100_000);
+    Inno::new(Cursor::new(exe)).map_err(|e| e.to_string())
+}
+
+/// The dictionary is what the unpacker keeps in memory, and an installer can ask for 4 GiB.
+#[test]
+fn a_dictionary_above_one_gibibyte_is_refused() {
+    let usual = game().entry(FakeEntry::new("{app}\\a.txt", b"text"));
+    let most = u32::MAX - 15;
+    assert!(read(&usual.clone().headers_in_lzma(GIB)).is_ok());
+    for dictionary in [GIB + 1, most, u32::MAX] {
+        let refused = read(&usual.clone().headers_in_lzma(dictionary)).err().expect("a refusal");
+        assert!(refused.contains("dictionary"), "{dictionary}: {refused}");
+    }
+    let chunks = [FakeSetup::chunks_in_lzma1, FakeSetup::chunks_in_lzma2];
+    for packed in chunks {
+        let files = stored(&mut read(&packed(usual.clone(), GIB)).unwrap()).unwrap();
+        assert_eq!(files[0], ("{app}\\a.txt".to_owned(), b"text".to_vec()));
+        for dictionary in [GIB + 1, most, u32::MAX] {
+            // The headers can be read, and only the contents are refused.
+            let refused = stored(&mut read(&packed(usual.clone(), dictionary)).unwrap()).unwrap_err();
+            assert!(refused.contains("dictionary"), "{dictionary}: {refused}");
+        }
+    }
+}
+
+// A few kilobytes can unpack to any size, and what the headers say is kept in memory. These are three tests
+// so that they run side by side: each packs and unpacks the whole limit.
+
+fn small_headers() -> FakeSetup {
+    game().headers_in_lzma(1 << 20)
+}
+
+#[track_caller]
+fn refused_as_too_large(setup: &FakeSetup) {
+    let refused = read(setup).err().expect("a refusal");
+    assert!(refused.contains("64 MB"), "{refused}");
+}
+
+#[test]
+fn a_header_stream_may_unpack_to_its_limit() {
+    let inno = read(&small_headers().first_header_of(HEADER_LIMIT)).unwrap();
+    assert_eq!(inno.file_entries().len(), 2);
+}
+
+#[test]
+fn a_first_header_stream_above_its_limit_is_refused() {
+    refused_as_too_large(&small_headers().first_header_of(HEADER_LIMIT + 1));
+}
+
+#[test]
+fn a_second_header_stream_above_its_limit_is_refused() {
+    refused_as_too_large(&small_headers().second_header_of(HEADER_LIMIT + 1));
 }
