@@ -187,6 +187,19 @@ pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> 
     fs::write(path, bytes)
 }
 
+/// What GOG puts beside a game as `goggame-<id>.info`. The task is the program, its start folder and its arguments.
+/// A DLC has the ID of its game as `root`, and no task.
+pub fn gog_notes(name: &str, id: &str, root: &str, task: Option<(&str, &str, &str)>) -> String {
+    let task = task.map_or_else(String::new, |(path, start, arguments)| {
+        format!(
+            r#"{{ "isPrimary": true, "type": "FileTask", "path": {path:?}, "workingDir": {start:?}, "arguments": {arguments:?} }}"#
+        )
+    });
+    format!(
+        r#"{{ "name": {name:?}, "gameId": "{id}", "rootGameId": "{root}", "buildId": "77", "playTasks": [{task}] }}"#
+    )
+}
+
 /// The layout from the design brief: an Unreal game whose right .exe is the small one at the top.
 /// The "495 MB" binary is a sparse file, so it takes no disk space and is never really read.
 pub fn ffrs(library: &Path) -> io::Result<PathBuf> {

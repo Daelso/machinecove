@@ -187,8 +187,8 @@ fn clash(path: &str) -> Error {
     Error::new(format!("it has two different things called \"{}\"", shown(path)))
 }
 
-/// Windows compares names letter by letter, so "ß" is not "SS".
-fn same_in_any_case(name: &str) -> String {
+/// Two names are the same for Windows if this is. It compares them letter by letter, so "ß" is not "SS".
+pub fn same_in_any_case(name: &str) -> String {
     let capital = |c: char| {
         let mut all = c.to_uppercase();
         match (all.next(), all.next()) {

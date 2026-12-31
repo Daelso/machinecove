@@ -7,6 +7,8 @@ pub enum Source {
     /// The program's own product name.
     Product,
     Folder,
+    /// GOG's notes beside the game.
+    Gog,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +116,11 @@ pub fn choose(folder: &str, product: Option<&str>) -> Title {
         },
         _ => title(&product, Source::Product),
     }
+}
+
+/// GOG's name for a game, if it has one.
+pub fn from_gog(name: &str) -> Option<Title> {
+    (!name.is_empty()).then(|| Title { text: name.into(), source: Source::Gog, doubt: None })
 }
 
 /// "Some.Game.v1.2-GROUP" becomes "Some Game".

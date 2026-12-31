@@ -1,9 +1,12 @@
 //! Walks game folders. Only names, sizes and .exe headers are read; nothing is run or changed.
 
+use crate::gog::{Gog, is_notes};
+use crate::library::GogStart;
 use crate::{Error, Result};
 use machinecove_core::detect::{Detection, ExeFacts, FolderFacts, Program, Verdict, detect};
+use machinecove_core::gog::Notes;
 use machinecove_core::pe;
-use machinecove_core::title::{Title, choose};
+use machinecove_core::title::{Title, choose, from_gog};
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File, Metadata};
 use std::path::{Path, PathBuf};
@@ -42,6 +45,10 @@ pub struct Found {
     pub product: Option<String>,
     /// Every Windows program inside, used to recognise shortcuts that already exist.
     pub programs: Vec<PathBuf>,
+    /// What GOG says about everything in this folder: the game, and each DLC.
+    pub gog: Vec<Notes>,
+    /// How GOG starts it, if `exe` is the program that GOG names.
+    pub by_gog: Option<GogStart>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +95,11 @@ fn look_at(place: &Path, options: &ScanOptions) -> Vec<Found> {
     }
     let listing = Listing::read(place, options);
     group_members(place, &listing, options).unwrap_or_else(|| vec![listing.judge(place)])
+}
+
+/// Judges one folder under another name than its own, also if it was made a moment ago.
+pub fn judge(place: &Path, title: &str) -> Found {
+    Listing::read(place, &ScanOptions { settle: Duration::ZERO }).judge_as(place, place, title)
 }
 
 fn loose_program(path: &Path, options: &ScanOptions) -> Found {
@@ -143,11 +155,26 @@ struct Listing {
     changed: Option<String>,
     incomplete: bool,
     has_game_files_on_top: bool,
+    /// Names of the files on top that may be GOG's notes.
+    notes: Vec<String>,
+    gog: Gog,
 }
 
 impl Listing {
-    /// Lists a game folder, nearest files first, within fixed limits.
     fn read(place: &Path, options: &ScanOptions) -> Self {
+        let mut out = Self::walk(place, options);
+        out.gog = Gog::read(place, std::mem::take(&mut out.notes));
+        // It may lie deeper than the list goes.
+        if let Some(exe) = out.gog.start.as_ref().map(|start| place.join(&start.exe))
+            && !out.programs.contains(&exe)
+        {
+            out.programs.push(exe);
+        }
+        out
+    }
+
+    /// Lists a game folder, nearest files first, within fixed limits.
+    fn walk(place: &Path, options: &ScanOptions) -> Self {
         let mut out = Self::default();
         let mut queue = VecDeque::from([(place.to_path_buf(), 0)]);
         let mut seen = 0;
@@ -188,7 +215,10 @@ impl Listing {
                     } else if is_reading_matter(&path) {
                         continue;
                     }
-                    out.has_game_files_on_top |= depth == 0;
+                    if depth == 0 {
+                        out.has_game_files_on_top = true;
+                        out.notes.extend(entry.file_name().into_string().ok().filter(|name| is_notes(name)));
+                    }
                 }
             }
         }
@@ -201,10 +231,13 @@ impl Listing {
     }
 
     fn judge_as(&self, base: &Path, place: &Path, name: &str) -> Found {
-        let exes: Vec<ExeFacts> = self
-            .programs
+        let named = self.gog.start.as_ref();
+        let mut programs: Vec<&PathBuf> = self.programs.iter().collect();
+        // GOG's comes first, or the limit could leave it out.
+        programs.sort_by_key(|p| !named.is_some_and(|start| start.is(base, p)));
+        programs.truncate(MAX_PROGRAMS);
+        let exes: Vec<ExeFacts> = programs
             .iter()
-            .take(MAX_PROGRAMS)
             .map(|p| ExeFacts {
                 path: slashed(p.strip_prefix(base).unwrap_or(p)),
                 size: p.metadata().map_or(0, |m| m.len()),
@@ -220,18 +253,25 @@ impl Listing {
             other: self.markers.clone(),
             unfinished: self.unfinished.as_deref().map(name_of).or_else(|| self.changed.clone()),
             incomplete_listing: self.incomplete || self.programs.len() > MAX_PROGRAMS,
+            named: named.map(|start| slashed(&start.exe)),
         };
         let mut detection = detect(&facts);
         let best = detection.ranked.first().and_then(|best| {
             let at = facts.exes.iter().position(|e| e.path == best.path)?;
-            Some((facts.exes.get(at)?, self.programs.get(at)?))
+            Some((facts.exes.get(at)?, *programs.get(at)?))
         });
         let product = best.and_then(|(facts, _)| match &facts.program {
             Program::Windows(info) => info.string("ProductName").map(str::to_string),
             Program::NotWindows(_) => None,
         });
-        let title = choose(name, product.as_deref());
-        if let (Verdict::Sure, Some(doubt)) = (&detection.verdict, &title.doubt) {
+        let by_gog = named.filter(|start| best.is_some_and(|(_, exe)| start.is(base, exe))).cloned();
+        let title = from_gog(&self.gog.title).unwrap_or_else(|| choose(name, product.as_deref()));
+        if by_gog.is_some() && self.gog.is_missing_arguments {
+            detection.verdict = Verdict::Check(
+                "GOG starts this game with options that cannot be passed on safely, so it may need launch options"
+                    .into(),
+            );
+        } else if let (Verdict::Sure, None, Some(doubt)) = (&detection.verdict, &by_gog, &title.doubt) {
             detection.verdict = Verdict::Check(doubt.clone());
         }
         Found {
@@ -242,6 +282,8 @@ impl Listing {
             product,
             programs: self.programs.clone(),
             detection,
+            gog: self.gog.notes.clone(),
+            by_gog,
         }
     }
 }

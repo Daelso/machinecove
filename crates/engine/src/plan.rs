@@ -3,7 +3,7 @@
 //! A dry run prints a [`Plan`]; a real apply writes the same plan. Neither decides anything itself.
 
 use crate::art::{self, Look};
-use crate::library::{Game, Library, Written};
+use crate::library::{Game, GogStart, Library, Written};
 use crate::scan::{Found, ScanResult};
 use crate::steam::{Steam, Tool, read_or_empty, resolve_tool};
 use crate::{Error, Result};
@@ -292,10 +292,10 @@ impl Planner<'_> {
     }
 
     fn list(&mut self, found: &Found, title: &str, status: Status, included: bool) {
-        let known = self.library.games.iter().find(|g| g.place == found.place);
-        let exe = known.map(|g| g.exe_edit.as_ref().unwrap_or(&g.exe)).or(found.exe.as_ref()).cloned();
+        let known = self.known(found).and_then(|at| self.library.games.get(at));
+        let exe = known.map(|g| g.program().to_path_buf()).or_else(|| found.exe.clone());
         let choice = self.options.choices.get(&found.place);
-        let launch = self.launch(known, choice, &status);
+        let launch = self.launch(known, found, choice, &status);
         let choice = choice.and_then(|c| c.tool.clone());
         let tool = known.and_then(|g| g.tool_edit.clone()).or(choice).unwrap_or_else(|| self.default_tool.clone());
         let (place, programs) = (found.place.clone(), found.programs.clone());
@@ -303,17 +303,17 @@ impl Planner<'_> {
     }
 
     /// The options a game will have after this plan. Asked before the plan touches its shortcut.
-    fn launch(&self, known: Option<&Game>, choice: Option<&Choice>, status: &Status) -> Launch {
+    fn launch(&self, known: Option<&Game>, found: &Found, choice: Option<&Choice>, status: &Status) -> Launch {
         let in_steam = |id| self.shortcuts.find(id).map(|s| s.launch_options);
         let ours = |line| Launch { line, is_theirs: false };
         let chosen = choice.and_then(|c| c.launch.clone());
         let Some(game) = known else {
-            let by_hand = if let Status::ByHand(id) = status { in_steam(*id) } else { None };
-            return ours(chosen.or(by_hand).unwrap_or_default());
+            let usual = if let Status::ByHand(id) = status { in_steam(*id) } else { arguments_of_gog(found) };
+            return ours(chosen.or(usual).unwrap_or_default());
         };
         match (in_steam(game.app_id), game.written.get(&self.user)) {
             (Some(now), Some(written)) if now != written.launch_options => Launch { line: now, is_theirs: true },
-            _ => ours(game.launch_options.clone()),
+            _ => ours(game.options().to_string()),
         }
     }
 
@@ -334,14 +334,14 @@ impl Planner<'_> {
             self.note(&title, "left out, as you asked");
             return Ok(());
         }
-        let known = self.library.games.iter().position(|g| g.place == found.place).or_else(|| self.moved_from(found));
+        let known = self.known(found).or_else(|| self.moved_from(found));
         if let Some(at) = known {
             if let Some(game) = self.library.games.get_mut(at) {
                 game.title_edit = choice.title.or(game.title_edit.take());
                 game.exe_edit = choice.exe.filter(|e| e.is_file()).or(game.exe_edit.take());
                 game.tool_edit = choice.tool.or(game.tool_edit.take());
                 if let Some(line) = choice.launch {
-                    game.launch_options = line;
+                    game.set_options(line);
                 }
             }
             return self.refresh(at, found, choice.include);
@@ -367,7 +367,7 @@ impl Planner<'_> {
             self.list(found, &title, Status::LeftOut, false);
             return Ok(());
         }
-        let target = match self.target(exe) {
+        let target = match self.target(exe, None) {
             Ok(target) => target,
             Err(problem) => {
                 self.note(&title, problem.0.clone());
@@ -396,21 +396,26 @@ impl Planner<'_> {
         };
         let app_id = appid::allocate(&target.exe, &title, |id| self.ids_in_use.contains(&id));
         self.ids_in_use.insert(app_id);
-        self.library.games.push(Game {
+        let mut game = Game {
             app_id,
             place: found.place.clone(),
             exe: exe.clone(),
             exe_size: found.exe_size,
             product: found.product.clone(),
             title: found.title.text.clone(),
-            launch_options: choice.launch.unwrap_or_default(),
+            launch_options: String::new(),
+            by_gog: found.by_gog.clone(),
             title_edit: choice.title,
             exe_edit: choice.exe.filter(|e| e.is_file()),
             tool_edit: choice.tool,
             excluded: false,
             written: Default::default(),
             tool_written: None,
-        });
+        };
+        if let Some(line) = choice.launch {
+            game.set_options(line);
+        }
+        self.library.games.push(game);
         self.list(found, &title, status, true);
         self.add(self.library.games.len() - 1)
     }
@@ -432,8 +437,12 @@ impl Planner<'_> {
             self.list(found, &title, if in_steam { Status::InSteam(game_id) } else { Status::NotReady(why) }, in_steam);
             return Ok(());
         }
-        if game.place != found.place {
+        // A wider folder stays the game's place, because places of its saves are relative to it.
+        if !found.place.starts_with(&game.place) {
             let old = game.place.clone();
+            if let Some(exe) = same_program(game, found) {
+                game.exe = exe;
+            }
             // The user's own .exe choice moves along with the folder.
             game.exe_edit = game
                 .exe_edit
@@ -451,6 +460,11 @@ impl Planner<'_> {
             game.exe = exe.clone();
             game.exe_size = found.exe_size;
             game.product = found.product.clone();
+            // GOG's notes changed with the program. A game that started without them goes on without them.
+            if let (Some(old), Some(new)) = (&mut game.by_gog, &found.by_gog) {
+                let arguments = old.arguments.as_ref().and(new.arguments.clone());
+                *old = GogStart { arguments, ..new.clone() };
+            }
         }
         let (app_id, was_added) = (game.app_id, game.written.contains_key(&self.user));
         match self.shortcuts.find(app_id) {
@@ -618,6 +632,7 @@ impl Planner<'_> {
             product: found.product.clone(),
             title: found.title.text.clone(),
             launch_options: choice.launch.clone().unwrap_or_else(|| shortcut.launch_options.clone()),
+            by_gog: None,
             // What the user set up by hand counts as their choice. A Proton version they picked is kept
             // too, because it was not written by MachineCove.
             title_edit: choice.title.clone().or((!has_default_name).then(|| shortcut.name.clone())),
@@ -657,12 +672,22 @@ impl Planner<'_> {
         }
     }
 
+    /// The game that is in this folder, if MachineCove knows it.
+    fn known(&self, found: &Found) -> Option<usize> {
+        let games = &self.library.games;
+        games.iter().position(|g| g.place == found.place).or_else(|| {
+            // Without GOG's notes, several games in one folder may have been added as one.
+            let is_wider =
+                |g: &Game| found.place.starts_with(&g.place) && found.programs.iter().any(|p| p == g.program());
+            games.iter().position(|g| !found.gog.is_empty() && is_wider(g))
+        })
+    }
+
     /// A game whose old folder is gone and whose program matches, if there is exactly one.
     fn moved_from(&self, found: &Found) -> Option<usize> {
         let mut matches = self.library.games.iter().enumerate().filter(|(_, g)| {
             !g.place.exists()
-                && g.exe_size == found.exe_size
-                && g.product == found.product
+                && (g.exe_size == found.exe_size && g.product == found.product || same_program(g, found).is_some())
                 && same_game(&crate::scan::name_of(&g.place), &crate::scan::name_of(&found.place))
         });
         let first = matches.next()?.0;
@@ -680,10 +705,10 @@ impl Planner<'_> {
     }
 
     fn desired(&mut self, at: usize) -> Option<(u32, String, Target, String)> {
-        let game = self.library.games.get(at)?.clone();
-        let title = game.title_edit.unwrap_or(game.title);
-        match self.target(game.exe_edit.as_ref().unwrap_or(&game.exe)) {
-            Ok(target) => Some((game.app_id, title, target, game.launch_options)),
+        let game = self.library.games.get(at)?;
+        let title = game.title_edit.as_ref().unwrap_or(&game.title).clone();
+        match self.target(game.program(), game.start_folder()) {
+            Ok(target) => Some((game.app_id, title, target, game.options().to_string())),
             Err(problem) => {
                 self.note(&title, problem.0);
                 None
@@ -691,14 +716,16 @@ impl Planner<'_> {
         }
     }
 
-    /// The paths in Steam's form, or why Steam cannot store them.
-    fn target(&self, exe: &Path) -> Result<Target> {
+    /// The paths in Steam's form, or why Steam cannot store them. Without a usable start folder, it is the program's.
+    fn target(&self, exe: &Path, start: Option<PathBuf>) -> Result<Target> {
         let (Some(path), Some(folder)) = (exe.to_str(), exe.parent().and_then(Path::to_str)) else {
             return Err(Error::new(
                 "its path contains characters that are not valid text; rename the folder to add it",
             ));
         };
         check_path(path)?;
+        let start = start.filter(|s| s.is_dir());
+        let folder = start.as_ref().and_then(|s| s.to_str()).filter(|s| check_path(s).is_ok()).unwrap_or(folder);
         Ok(Target { exe: format!("\"{path}\""), start_dir: format!("\"{folder}\"") })
     }
 
@@ -729,6 +756,21 @@ fn not_ready(verdict: &Verdict) -> Option<String> {
         Verdict::StillCopying(_) => Some("Still copying".into()),
         _ => None,
     }
+}
+
+/// GOG's arguments for a new game, if it starts with GOG's program.
+fn arguments_of_gog(found: &Found) -> Option<String> {
+    let (gog, exe) = (found.by_gog.as_ref()?, found.exe.as_ref()?);
+    if gog.is(&found.place, exe) { gog.arguments.clone() } else { None }
+}
+
+/// The game's program in the folder it seems to have moved to. Only asked where GOG names a program, because that may
+/// be another one than the game was added with.
+fn same_program(game: &Game, found: &Found) -> Option<PathBuf> {
+    found.by_gog.as_ref()?;
+    let exe = found.place.join(game.exe.strip_prefix(&game.place).ok()?);
+    let there = exe.metadata().ok()?;
+    (there.is_file() && there.len() == game.exe_size).then_some(exe)
 }
 
 struct Target {

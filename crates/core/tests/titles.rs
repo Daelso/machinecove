@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use machinecove_core::title::{Source, choose, clean_folder_name, meaningful_product};
+use machinecove_core::title::{Source, choose, clean_folder_name, from_gog, meaningful_product};
 
 #[test]
 fn folder_names_are_cleaned() {
@@ -94,4 +94,11 @@ fn hidden_control_characters_never_reach_a_title() {
     }
     // Joining marks that real scripts and emoji need are kept.
     assert_eq!(clean_folder_name("\u{645}\u{6cc}\u{200c}\u{62e} Game"), "\u{645}\u{6cc}\u{200c}\u{62e} Game");
+}
+
+#[test]
+fn gogs_name_for_a_game_is_its_title() {
+    let title = from_gog("Dark Cave: The Return").unwrap();
+    assert_eq!((title.text.as_str(), title.source, title.doubt), ("Dark Cave: The Return", Source::Gog, None));
+    assert_eq!(from_gog(""), None);
 }

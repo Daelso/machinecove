@@ -32,8 +32,12 @@ pub struct Game {
     pub exe_size: u64,
     pub product: Option<String>,
     pub title: String,
+    /// The user's own, or those of a shortcut that was taken over. See also [`Game::options`].
     #[serde(default)]
     pub launch_options: String,
+    /// How GOG starts the game. Only games that were added with this knowledge have it, so that no other one changes.
+    #[serde(default)]
+    pub by_gog: Option<GogStart>,
     /// The user's own choices. These always win over detection.
     #[serde(default)]
     pub title_edit: Option<String>,
@@ -50,6 +54,17 @@ pub struct Game {
     pub tool_written: Option<String>,
 }
 
+/// How GOG starts a game. Counts only while the game starts with this program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GogStart {
+    /// Below the game's folder, so that it moves along with it. So is the start folder.
+    pub exe: PathBuf,
+    /// Empty is the game's folder itself. `None` is the program's own.
+    pub start: Option<PathBuf>,
+    /// For Steam's launch options. `None` once the user has decided about them.
+    pub arguments: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Written {
     pub name: String,
@@ -59,6 +74,45 @@ pub struct Written {
     /// The icon's file. Empty if it was written by a version that did not have icons yet.
     #[serde(default)]
     pub icon: String,
+}
+
+impl GogStart {
+    /// Whether this is GOG's program, in the game's folder `place`.
+    pub fn is(&self, place: &Path, exe: &Path) -> bool {
+        place.join(&self.exe) == exe
+    }
+}
+
+impl Game {
+    /// The program that starts the game.
+    pub fn program(&self) -> &Path {
+        self.exe_edit.as_ref().unwrap_or(&self.exe)
+    }
+
+    /// `None` also if the user chose another program than GOG's.
+    fn started_by_gog(&self) -> Option<&GogStart> {
+        self.by_gog.as_ref().filter(|gog| gog.is(&self.place, self.program()))
+    }
+
+    /// The folder that GOG starts the game in. `None` is the program's own.
+    pub fn start_folder(&self) -> Option<PathBuf> {
+        let start = self.started_by_gog()?.start.as_ref()?;
+        // Joining an empty path would leave a slash at the end.
+        Some(if start.as_os_str().is_empty() { self.place.clone() } else { self.place.join(start) })
+    }
+
+    /// Steam's launch options for the game.
+    pub fn options(&self) -> &str {
+        self.started_by_gog().and_then(|gog| gog.arguments.as_deref()).unwrap_or(&self.launch_options)
+    }
+
+    /// From now on the user's own line counts, and not GOG's arguments.
+    pub fn set_options(&mut self, line: String) {
+        self.launch_options = line;
+        if let Some(gog) = &mut self.by_gog {
+            gog.arguments = None;
+        }
+    }
 }
 
 impl Library {

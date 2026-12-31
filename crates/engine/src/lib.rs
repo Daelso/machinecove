@@ -12,6 +12,7 @@ pub mod cove;
 pub mod errand;
 pub mod error;
 mod files;
+mod gog;
 pub mod here;
 pub mod installs;
 pub mod key;

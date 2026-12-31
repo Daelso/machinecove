@@ -35,9 +35,13 @@ impl World {
     }
 
     fn plan(&self) -> Plan {
+        self.plan_for(RECENT_USER)
+    }
+
+    fn plan_for(&self, user: u32) -> Plan {
         let steam = Steam::open(&self.fake.root).unwrap();
         let found = scan(std::slice::from_ref(&self.games), &ScanOptions { settle: Duration::ZERO });
-        plan(&steam, RECENT_USER, &self.library, &found, &self.options).unwrap()
+        plan(&steam, user, &self.library, &found, &self.options).unwrap()
     }
 
     /// Stands in for the real writer, which has its own tests.
@@ -611,4 +615,254 @@ fn a_shortcut_that_is_taken_over_keeps_its_launch_options_until_they_are_changed
     w.options.choices.insert(w.games.join(FFR), with_launch("-old -windowed"));
     w.apply();
     assert_eq!(now(&w), "-old -windowed");
+}
+
+// ---- games with GOG's notes
+
+const DOSBOX: &str = "DOSBOX/DOSBox.exe";
+const ARGUMENTS: &str = r#"-conf "..\old cave.conf" -c exit"#;
+const FOR_STEAM: &str = r"-conf '..\old cave.conf' -c exit";
+
+impl World {
+    /// The only game: one from GOG that starts through DOSBox, with a second program.
+    fn with_dosbox() -> (Self, PathBuf) {
+        let w = Self::new();
+        fs::remove_dir_all(w.games.join(FFR)).unwrap();
+        let place = w.dosbox("Old Cave");
+        (w, place)
+    }
+
+    fn dosbox(&self, name: &str) -> PathBuf {
+        let place = self.games.join(name);
+        write(place.join(DOSBOX), FakeExe::gui().product("DOSBox").build()).unwrap();
+        write(place.join("DATA/play.exe"), FakeExe::gui().build()).unwrap();
+        gog_says(&place, DOSBOX, "DATA", ARGUMENTS);
+        place
+    }
+
+    /// Program, start folder and launch options of the only shortcut with this name.
+    fn starts(&self, name: &str) -> (String, String, String) {
+        let [s] = &self.named(name)[..] else { panic!("{:#?}", self.shortcuts().list()) };
+        (s.exe.clone(), s.start_dir.clone(), s.launch_options.clone())
+    }
+}
+
+fn gog_says(place: &Path, program: &str, start: &str, arguments: &str) {
+    let text = kit::gog_notes("The Old Cave", "1000000001", "1000000001", Some((program, start, arguments)));
+    write(place.join("goggame-1000000001.info"), text).unwrap();
+}
+
+fn in_steam(program: &Path, start: &Path, options: &str) -> (String, String, String) {
+    (format!("\"{}\"", program.display()), format!("\"{}\"", start.display()), options.into())
+}
+
+fn with_exe(exe: PathBuf) -> Choice {
+    Choice { exe: Some(exe), ..Choice::default() }
+}
+
+#[test]
+fn a_new_game_starts_as_gog_starts_it() {
+    let (mut w, place) = World::with_dosbox();
+    let plan = w.apply();
+    assert_eq!(plan.games[0].status, Status::New);
+    assert_eq!(plan.games[0].launch.line, FOR_STEAM);
+    assert_eq!(w.starts("The Old Cave"), in_steam(&place.join(DOSBOX), &place.join("DATA"), FOR_STEAM));
+    let again = w.plan();
+    assert_eq!((again.changes.len(), again.games[0].launch.line.as_str()), (0, FOR_STEAM));
+
+    // Another account gets the same.
+    let other = w.plan_for(kit::OTHER_USER);
+    assert!(
+        matches!(&other.changes[..], [Change::Add { start_dir, launch_options, .. }]
+            if launch_options == FOR_STEAM && *start_dir == format!("\"{}\"", place.join("DATA").display())),
+        "{:#?}",
+        other.changes
+    );
+    // The library on the disk remembers all of it.
+    let kept = Library::parse(&w.library.to_bytes().unwrap(), Path::new("library.json")).unwrap();
+    assert_eq!(kept, w.library);
+}
+
+#[test]
+fn a_game_can_start_in_its_own_folder_or_in_that_of_its_program() {
+    for (start, want) in [(".", ""), ("", "DOSBOX"), ("$HOME", "DOSBOX")] {
+        let (mut w, place) = World::with_dosbox();
+        fs::create_dir(place.join("$HOME")).unwrap();
+        gog_says(&place, DOSBOX, start, "");
+        w.apply();
+        let folder = if want.is_empty() { place.clone() } else { place.join(want) };
+        assert_eq!(w.starts("The Old Cave"), in_steam(&place.join(DOSBOX), &folder, ""), "{start}");
+    }
+}
+
+#[test]
+fn the_users_launch_options_win_over_gogs() {
+    for line in ["PROTON_LOG=1 %command%", ""] {
+        let (mut w, place) = World::with_dosbox();
+        w.options.choices.insert(place.clone(), with_launch(line));
+        assert_eq!(w.apply().games[0].launch.line, line);
+        assert_eq!(w.starts("The Old Cave"), in_steam(&place.join(DOSBOX), &place.join("DATA"), line));
+
+        // The same for a game that has GOG's already.
+        let (mut w, place) = World::with_dosbox();
+        w.apply();
+        w.options.choices.insert(place.clone(), with_launch(line));
+        assert_eq!(w.apply().changes.len(), 1);
+        w.options.choices.clear();
+        assert_eq!(w.plan().changes, vec![]);
+        assert_eq!(w.starts("The Old Cave"), in_steam(&place.join(DOSBOX), &place.join("DATA"), line));
+    }
+}
+
+#[test]
+fn another_program_gets_neither_gogs_folder_nor_gogs_arguments() {
+    let (mut w, place) = World::with_dosbox();
+    let other = place.join("DATA/play.exe");
+    gog_says(&place, DOSBOX, ".", ARGUMENTS);
+    let by_user = in_steam(&other, &place.join("DATA"), "");
+    let by_gog = in_steam(&place.join(DOSBOX), &place, FOR_STEAM);
+    w.options.choices.insert(place.clone(), with_exe(other.clone()));
+    assert_eq!(w.plan().games[0].launch.line, "");
+    w.apply();
+    assert_eq!(w.starts("The Old Cave"), by_user);
+    // Back to GOG's own, and away again.
+    w.options.choices.insert(place.clone(), with_exe(place.join(DOSBOX)));
+    w.apply();
+    assert_eq!(w.starts("The Old Cave"), by_gog);
+    w.options.choices.insert(place, with_exe(other));
+    assert_eq!(w.apply().games[0].launch.line, "");
+    assert_eq!(w.starts("The Old Cave"), by_user);
+    assert_eq!(w.plan().changes, vec![]);
+}
+
+#[test]
+fn arguments_that_cannot_be_passed_on_wait_for_a_yes() {
+    let (mut w, place) = World::with_dosbox();
+    gog_says(&place, DOSBOX, "DATA", "-x %command%");
+    let plan = w.plan();
+    assert!(matches!(&plan.games[0].status, Status::Unsure(why) if why.contains("GOG")), "{:#?}", plan.games);
+    assert_eq!(plan.changes, vec![]);
+    w.options.choices.insert(place.clone(), Choice { include: Some(true), ..Choice::default() });
+    w.apply();
+    assert_eq!(w.starts("The Old Cave"), in_steam(&place.join(DOSBOX), &place.join("DATA"), ""));
+}
+
+#[test]
+fn a_moved_game_keeps_gogs_start_folder_and_a_start_folder_changed_in_steam_stays() {
+    let (mut w, place) = World::with_dosbox();
+    w.apply();
+    let id = w.named("The Old Cave")[0].app_id;
+    let moved = w.games.join("Old Cave v1.1");
+    fs::rename(&place, &moved).unwrap();
+    w.apply();
+    assert_eq!(w.named("The Old Cave")[0].app_id, id);
+    assert_eq!(w.starts("The Old Cave"), in_steam(&moved.join(DOSBOX), &moved.join("DATA"), FOR_STEAM));
+
+    let mut list = w.shortcuts();
+    assert!(list.set(id, Field::StartDir, "\"/mine\""));
+    fs::write(w.fake.shortcuts(RECENT_USER), list.to_bytes()).unwrap();
+    assert_eq!(w.plan().changes, vec![]);
+}
+
+#[test]
+fn a_game_whose_program_moved_follows_gogs_new_notes() {
+    let (mut w, place) = World::with_dosbox();
+    w.apply();
+    fs::rename(place.join("DOSBOX"), place.join("BOX")).unwrap();
+    gog_says(&place, "BOX/DOSBox.exe", ".", "-new");
+    w.apply();
+    assert_eq!(w.starts("The Old Cave"), in_steam(&place.join("BOX/DOSBox.exe"), &place, "-new"));
+
+    // But the user's own launch options stay.
+    w.options.choices.insert(place.clone(), with_launch(""));
+    w.apply();
+    w.options.choices.clear();
+    fs::rename(place.join("BOX"), place.join("DOSBOX")).unwrap();
+    gog_says(&place, DOSBOX, "DATA", ARGUMENTS);
+    w.apply();
+    assert_eq!(w.starts("The Old Cave"), in_steam(&place.join(DOSBOX), &place.join("DATA"), ""));
+}
+
+/// The list as 0.6.0 wrote it, for a game with this program that it added.
+fn added_by_0_6(w: &mut World, place: &Path, program: &str) -> u32 {
+    let (exe, id) = (place.join(program), 0x8123_4567);
+    let folder = exe.parent().unwrap().display().to_string();
+    let icon = w.fake.root.join(format!("userdata/{RECENT_USER}/config/grid/{id}_icon.png"));
+    let (quoted, start) = (format!("\"{}\"", exe.display()), format!("\"{folder}\""));
+    let mut list = w.shortcuts();
+    list.add(&machinecove_core::shortcuts::NewShortcut {
+        app_id: id,
+        name: "Old Cave".into(),
+        exe: quoted.clone(),
+        start_dir: start.clone(),
+        icon: icon.display().to_string(),
+        launch_options: String::new(),
+    });
+    fs::write(w.fake.shortcuts(RECENT_USER), list.to_bytes()).unwrap();
+    let config = compat::set_tools(&fs::read(w.fake.config()).unwrap(), &[(id, Some("proton_experimental"))]).unwrap();
+    fs::write(w.fake.config(), config).unwrap();
+    let library = serde_json::json!({ "version": 1, "last_user": RECENT_USER, "games": [{
+        "app_id": id, "place": place, "exe": exe, "exe_size": exe.metadata().unwrap().len(),
+        "product": program.ends_with(DOSBOX).then_some("DOSBox"),
+        "title": "Old Cave", "launch_options": "", "title_edit": null, "exe_edit": null, "tool_edit": null,
+        "excluded": false, "tool_written": "proton_experimental",
+        "written": { RECENT_USER.to_string(): {
+            "name": "Old Cave", "exe": quoted, "start_dir": start, "launch_options": "", "icon": icon } }
+    }] });
+    w.library = Library::parse(library.to_string().as_bytes(), Path::new("library.json")).unwrap();
+    id
+}
+
+#[test]
+fn a_game_added_by_0_6_does_not_change_at_all() {
+    // Whether it was added with the program GOG names or with another one.
+    for program in [DOSBOX, "DATA/play.exe"] {
+        let (mut w, place) = World::with_dosbox();
+        let id = added_by_0_6(&mut w, &place, program);
+        let plan = w.plan();
+        assert_eq!((plan.changes.clone(), &plan.library), (vec![], &w.library), "{program}");
+        assert_eq!(plan.shortcuts.before, plan.shortcuts.after);
+        assert_eq!(plan.config.before, plan.config.after);
+        let game = &plan.games[0];
+        assert_eq!((game.status.clone(), game.title.as_str()), (Status::InSteam(id), "Old Cave"));
+        assert_eq!((game.exe.clone(), game.launch.line.as_str()), (Some(place.join(program)), ""));
+
+        // Moved, it is still the same game with the same program.
+        let moved = w.games.join("Old Cave v1.1");
+        fs::rename(&place, &moved).unwrap();
+        w.apply();
+        let folder = moved.join(program).parent().unwrap().to_path_buf();
+        assert_eq!(w.starts("Old Cave"), in_steam(&moved.join(program), &folder, ""), "{program}");
+        assert_eq!(w.named("Old Cave")[0].app_id, id);
+        assert_eq!(w.plan().changes, vec![]);
+    }
+}
+
+#[test]
+fn a_folder_of_games_that_was_added_as_one_game_gives_no_second_shortcut() {
+    let (mut w, single) = World::with_dosbox();
+    fs::remove_dir_all(single).unwrap();
+    let all = w.games.join("DOS");
+    let one = w.dosbox("DOS/One");
+    w.dosbox("DOS/Two");
+    let id = added_by_0_6(&mut w, &all, &format!("One/{DOSBOX}"));
+    let plan = w.plan();
+    // Now that GOG says what each one is, they are two games. Only the second one is new.
+    assert_eq!(plan.games.len(), 2, "{:#?}", plan.games);
+    assert_eq!((plan.games[0].place.clone(), plan.games[0].status.clone()), (one, Status::InSteam(id)));
+    assert!(matches!(&plan.changes[..], [Change::Add { exe, .. }] if exe.contains("DOS/Two")), "{:#?}", plan.changes);
+    assert_eq!(plan.library.games[0], w.library.games[0]);
+}
+
+#[test]
+fn a_shortcut_made_by_hand_stays_as_it_is_when_gog_would_start_it_otherwise() {
+    let (mut w, place) = World::with_dosbox();
+    let exe = format!("\"{}\"", place.join(DOSBOX).display());
+    let entry = ForeignShortcut { app_id: 0x9999_0001, name: "Mine".into(), exe: exe.clone(), ..Default::default() };
+    fs::write(w.fake.shortcuts(RECENT_USER), kit::shortcuts_file(&[entry])).unwrap();
+    assert_eq!(w.plan().games[0].launch.line, "");
+    w.options.take_over = TakeOver::All;
+    w.apply();
+    assert_eq!(w.starts("Mine"), (exe, String::new(), String::new()));
+    assert_eq!(w.plan().changes, vec![]);
 }

@@ -6,6 +6,7 @@
 use crate::names::{Likeness, likeness, squash, words};
 use crate::pe::{PeInfo, Subsystem};
 use crate::title::{clean_folder_name, meaningful_product};
+use std::cmp::Reverse;
 
 #[derive(Debug, Clone)]
 pub enum Program {
@@ -32,6 +33,8 @@ pub struct FolderFacts {
     pub unfinished: Option<String>,
     /// The folder was too big to list in full.
     pub incomplete_listing: bool,
+    /// Path of the program that GOG's notes name, if there is such a file.
+    pub named: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,14 +147,17 @@ pub fn detect(folder: &FolderFacts) -> Detection {
             Role::Candidate => ranked.push(score(exe, info, &context)),
         }
     }
-    ranked.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+    ranked.sort_by_key(|r| (!context.is_named(&r.path), Reverse(r.score), r.path.clone()));
 
     let Some(best) = ranked.first() else {
         let verdict = if installers > 0 { Verdict::NeedsInstalling } else { Verdict::NoProgram };
         return Detection { verdict, ranked };
     };
     let lead = ranked.get(1).map(|second| best.score - second.score);
-    let verdict = if let Some(why) = out_of_scope(folder, best) {
+    let verdict = if context.is_named(&best.path) {
+        // Also for an old-game runtime, whose arguments GOG knows too.
+        Verdict::Sure
+    } else if let Some(why) = out_of_scope(folder, best) {
         Verdict::Skipped(why)
     } else if RUNTIMES.contains(&squash(stem(&best.path)).as_str()) {
         Verdict::Check("this game starts through an old-game runtime and may need launch options".into())
@@ -183,6 +189,10 @@ impl<'a> Context<'a> {
         Self { title, folder, has_unreal_starter, largest }
     }
 
+    fn is_named(&self, exe: &str) -> bool {
+        self.folder.named.as_deref() == Some(exe)
+    }
+
     /// Whether a file or folder sits next to the program.
     fn beside(&self, exe: &str, name: &str) -> bool {
         let dir = exe.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -201,6 +211,9 @@ enum Role {
 fn role(exe: &ExeFacts, info: &PeInfo, context: &Context) -> Role {
     if info.is_dll || info.subsystem == Subsystem::Other {
         return Role::Support;
+    }
+    if context.is_named(&exe.path) {
+        return Role::Candidate;
     }
     let stem = stem(&exe.path);
     let words = words(stem);
@@ -300,6 +313,9 @@ fn score(exe: &ExeFacts, info: &PeInfo, context: &Context) -> Ranked {
     let words = words(stem);
     let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()));
 
+    if context.is_named(&exe.path) {
+        add(100, "GOG names it as the game".into());
+    }
     match exe.path.matches('/').count() {
         0 => add(30, "in the game's top folder".into()),
         1 => add(15, "one folder down".into()),
