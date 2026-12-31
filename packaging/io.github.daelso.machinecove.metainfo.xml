@@ -47,6 +47,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.6.0" date="2026-12-31">
+      <description>
+        <p>Back up and restore the saves of a game, launch options per game, and a switch that turns off looking for pictures online.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-30">
       <description>
         <p>Banners, logos and icons without gaps, and a fix that keeps SteamOS from resetting Steam after several quick changes in Gaming Mode.</p>
