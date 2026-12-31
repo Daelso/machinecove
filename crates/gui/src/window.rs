@@ -27,6 +27,7 @@ const LARGE: (f32, f32) = (280.0, 420.0);
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Typing {
     Title(String),
+    Launch(String),
     Search(String),
 }
 
@@ -71,7 +72,14 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(app: &App, session: Session, loader: Loader, picker_loader: Loader, finder: Finder) -> Self {
+    pub fn new(
+        app: &App,
+        session: Session,
+        settings: Settings,
+        loader: Loader,
+        picker_loader: Loader,
+        finder: Finder,
+    ) -> Self {
         let tiles = Rc::new(VecModel::default());
         app.set_tiles(ModelRc::from(tiles.clone()));
         let pics = Rc::new(VecModel::default());
@@ -82,7 +90,7 @@ impl Window {
             loader,
             picker_loader,
             finder,
-            view: View::default(),
+            view: View { settings, ..View::default() },
             ready: false,
             entries: Vec::new(),
             tiles,
@@ -286,6 +294,12 @@ impl Window {
                     self.start_typing(Typing::Title(key), &title);
                 }
             }
+            Act::TypeLaunch(key) => {
+                let entry = self.entries.iter().find(|e| e.key == key);
+                if let Some(line) = entry.and_then(|e| menu::launch_to_type(e, &self.view.settings)) {
+                    self.start_typing(Typing::Launch(key), &line);
+                }
+            }
             Act::Search(key) => {
                 if let Some(title) = self.title_of(&key) {
                     self.start_typing(Typing::Search(key), &title);
@@ -341,6 +355,15 @@ impl Window {
                 if let Some(settings) = settings {
                     self.save(settings);
                 }
+            }
+            Some(Typing::Launch(key)) => {
+                let entry = self.entries.iter().find(|e| e.key == key);
+                let settings = entry.and_then(|e| menu::launch_typed(e, &self.view.settings, text));
+                self.stop_typing();
+                if let Some(settings) = settings {
+                    self.save(settings);
+                }
+                self.show_sheet();
             }
             Some(Typing::Search(key)) => {
                 let term: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
@@ -638,6 +661,7 @@ impl Window {
         app.set_typing(self.typing.is_some());
         let (does, help) = match self.typing {
             Some(Typing::Search(_)) => ("Search", "Enter searches."),
+            Some(Typing::Launch(_)) => ("Keep", "Enter keeps the options."),
             _ => ("Keep", "Enter keeps the title."),
         };
         app.set_typing_does(does.into());
@@ -712,10 +736,8 @@ impl Window {
     }
 
     fn take(&mut self, mut view: View) {
-        if self.ready {
-            // This window is where choices are made, and there may be newer ones by now.
-            view.settings = self.view.settings.clone();
-        }
+        // This window is where choices are made, and there may be newer ones by now.
+        view.settings = self.view.settings.clone();
         let first = !std::mem::replace(&mut self.ready, true);
         self.behind = false;
         let lit = self.lit().map(|e| e.key.clone());

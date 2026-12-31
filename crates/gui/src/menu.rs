@@ -1,7 +1,8 @@
 //! The pages of the side panel: what each one lists, and what choosing a row does. No drawing here.
 
 use crate::intro::{self, Stop};
-use crate::session::{Entry, State, View, name, tool_name};
+use crate::session::{Entry, Game, State, View, name, tool_name};
+use machinecove_core::launch::{self, Stand, Switch};
 use machinecove_engine::art::{Look, Match, Pick};
 use machinecove_engine::errand::Errand;
 use machinecove_engine::plan::Choice;
@@ -19,6 +20,8 @@ pub enum Page {
     Game(String),
     Rename(String),
     Program(String),
+    /// How Steam starts one game.
+    Launch(String),
     /// Proton for one game, or for all.
     Proton(Option<String>),
     Folders,
@@ -58,6 +61,8 @@ pub enum Act {
     Install(u32),
     /// Type a new title for this game.
     Type(String),
+    /// Type launch options for this game.
+    TypeLaunch(String),
     /// Type a name to find this game by.
     Search(String),
     TakeKey,
@@ -106,6 +111,7 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
         Page::Game(key) => game(find(key)?, view),
         Page::Rename(key) => rename(find(key)?, settings),
         Page::Program(key) => program(find(key)?, settings),
+        Page::Launch(key) => launch(find(key)?, settings)?,
         Page::Proton(key) => proton(key.as_deref().map(find), view)?,
         Page::Folders => folders(view),
         Page::Browse(at) => browse(at.as_deref(), settings),
@@ -275,6 +281,9 @@ fn game(entry: &Entry, view: &View) -> Sheet {
     let exe = game.exe.as_deref().map(name).unwrap_or_default();
     sheet.rows.push(Row::new("Program", exe, Act::Open(Page::Program(key()))));
     sheet.rows.push(Row::new("Proton", tool_name(&view.tools, &game.tool), Act::Open(Page::Proton(Some(key())))));
+    let line = launch_line(game, &view.settings);
+    let line = if line.is_empty() { "None" } else { line };
+    sheet.rows.push(Row::new("Launch options", line, Act::Open(Page::Launch(key()))));
     sheet.rows.push(match (entry.state, entry.ticked) {
         (State::Managed, true) => Row::new("Take out of Steam", "The game and its saves stay", include(false)),
         (State::Managed, false) => Row::new("Keep in Steam", "", include(true)),
@@ -316,6 +325,72 @@ fn program(entry: &Entry, settings: &Settings) -> Sheet {
         rows.sort_by_key(|r| (r.chosen != Some(true), r.detail.matches('/').count(), r.detail.clone()));
     }
     Sheet { title: "Program".into(), text: format!("What starts {}?", entry.title), rows }
+}
+
+/// The launch options as last chosen, which the worker may not know yet.
+fn launch_line<'a>(game: &'a Game, settings: &'a Settings) -> &'a str {
+    let chosen = settings.choices.get(&game.place).and_then(|c| c.launch.as_deref());
+    chosen.filter(|_| !game.launch.is_theirs).unwrap_or(&game.launch.line)
+}
+
+/// The options to start typing with. `None` if they are not to be changed here.
+pub fn launch_to_type(entry: &Entry, settings: &Settings) -> Option<String> {
+    let game = entry.game.as_ref().filter(|g| !g.launch.is_theirs)?;
+    Some(launch_line(game, settings).to_string())
+}
+
+/// The user typed launch options.
+pub fn launch_typed(entry: &Entry, settings: &Settings, typed: &str) -> Option<Settings> {
+    let (now, line) = (launch_to_type(entry, settings)?, launch::tidied(typed));
+    (line != now).then(|| choose_launch(entry, settings, line))?
+}
+
+fn choose_launch(entry: &Entry, settings: &Settings, line: String) -> Option<Settings> {
+    Some(choose(settings, &entry.game.as_ref()?.place, |c| c.launch = Some(line)))
+}
+
+fn launch(entry: &Entry, settings: &Settings) -> Option<Sheet> {
+    let game = entry.game.as_ref()?;
+    let line = launch_line(game, settings);
+    let shown = if line.is_empty() { "None" } else { line };
+    let title = "Launch options".to_string();
+    if game.launch.is_theirs {
+        let text = format!(
+            "Now: {shown}\n\nYou changed this in Steam, so it stays. To change it again, open the game's Properties in Steam."
+        );
+        return Some(Sheet { title, text, rows: vec![Row::new("Back", "", Act::Back)] });
+    }
+    let mut text = format!("For {}\nNow: {shown}", entry.title);
+    let mut rows = Vec::new();
+    for switch in Switch::ALL {
+        let (label, detail) = match switch {
+            Switch::OldGraphics => ("Older graphics mode", "For a game that stays black or crashes"),
+            Switch::DirectX11 => ("Use DirectX 11", "Works in some games, mostly Unreal ones"),
+            Switch::Window => ("Start in a window", "Works in some games"),
+            Switch::Mods => ("Load mods from the game folder", "For mod loaders such as BepInEx"),
+            Switch::Log => ("Write a log file", "steam-….log in your home folder"),
+        };
+        rows.push(match (switch.stand(line), switch.turned(line)) {
+            (Some(stand), Some(turned)) => {
+                let act = Act::Save(Box::new(choose_launch(entry, settings, turned)?), 0);
+                Row::choice(label, detail, stand == Stand::On, act)
+            }
+            (Some(_), None) => Row::new(label, "You set your own value", Act::Nothing),
+            (None, _) => continue,
+        });
+    }
+    if rows.is_empty() {
+        text += "\n\nThe usual switches cannot be used with this line.";
+    }
+    rows.push(Row::new(
+        "Type your own",
+        "As in Steam, with %command% for the game",
+        Act::TypeLaunch(entry.key.clone()),
+    ));
+    if !line.is_empty() {
+        rows.push(Row::new("Clear", "", Act::Save(Box::new(choose_launch(entry, settings, String::new())?), 0)));
+    }
+    Some(Sheet { title, text, rows })
 }
 
 #[allow(clippy::option_option)]
@@ -475,7 +550,7 @@ fn listed(all: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::covers::Source;
-    use crate::session::Game;
+    use machinecove_engine::plan::Launch;
     use machinecove_engine::steam::Tool;
 
     fn entry(state: State, ticked: bool) -> Entry {
@@ -484,6 +559,7 @@ mod tests {
             exe: Some("/games/Ox/bin/ox64.exe".into()),
             programs: vec!["/games/Ox/bin/ox64.exe".into(), "/games/Ox/config.exe".into()],
             tool: "proton_experimental".into(),
+            launch: Launch::default(),
             look: Look::default(),
         };
         let (key, title) = ("/games/Ox".to_string(), "Ox".to_string());
@@ -531,6 +607,7 @@ mod tests {
                     Page::Rename(key.clone()),
                     Page::Program(key.clone()),
                     Page::Proton(Some(key.clone())),
+                    Page::Launch(key.clone()),
                     Page::Proton(None),
                     Page::Folders,
                     Page::Confirm,
@@ -552,10 +629,10 @@ mod tests {
     fn a_managed_game_can_be_taken_out_and_kept_after_all() {
         let page = Page::Game("/games/Ox".into());
         let out = sheet(&page, &view(entry(State::Managed, true))).unwrap();
-        assert_eq!(labels(&out), ["Title", "Cover", "Program", "Proton", "Take out of Steam"]);
-        assert_eq!(saved(&out.rows[4]).0.choices[Path::new("/games/Ox")].include, Some(false));
+        assert_eq!(labels(&out), ["Title", "Cover", "Program", "Proton", "Launch options", "Take out of Steam"]);
+        assert_eq!(saved(&out.rows[5]).0.choices[Path::new("/games/Ox")].include, Some(false));
         let keep = sheet(&page, &view(entry(State::Managed, false))).unwrap();
-        assert_eq!(saved(&keep.rows[4]).0.choices[Path::new("/games/Ox")].include, Some(true));
+        assert_eq!(saved(&keep.rows[5]).0.choices[Path::new("/games/Ox")].include, Some(true));
     }
 
     #[test]
@@ -574,6 +651,50 @@ mod tests {
                 (words, &Act::Open(Page::Cover("/games/Ox".into())))
             );
         }
+    }
+
+    #[test]
+    fn launch_options_are_switched_typed_and_cleared() {
+        let page = Page::Launch("/games/Ox".into());
+        let mut v = view(entry(State::Managed, true));
+        let labels_of = |v: &View| labels(&sheet(&page, v).unwrap()).join(", ");
+        assert!(!labels_of(&v).contains("Clear") && labels_of(&v).ends_with("Type your own"));
+        // Two in a row, before the worker has caught up with the first.
+        for label in ["Start in a window", "Write a log file"] {
+            let s = sheet(&page, &v).unwrap();
+            let row = s.rows.iter().find(|r| r.label == label).unwrap();
+            assert_eq!((row.chosen, saved(row).1), (Some(false), 0));
+            v.settings = saved(row).0.clone();
+        }
+        let line = |s: &Settings| s.choices[Path::new("/games/Ox")].launch.clone().unwrap();
+        assert_eq!(line(&v.settings), "PROTON_LOG=1 %command% -windowed");
+        let s = sheet(&page, &v).unwrap();
+        assert_eq!(s.rows.iter().filter(|r| r.chosen == Some(true)).count(), 2);
+        assert_eq!(
+            (s.rows.last().unwrap().label.as_str(), line(saved(s.rows.last().unwrap()).0)),
+            ("Clear", String::new())
+        );
+
+        let (e, settings) = (v.entries[0].clone(), v.settings.clone());
+        let typed = |text: &str| launch_typed(&e, &settings, text);
+        assert_eq!(typed(" PROTON_LOG=1 %command% -windowed\n"), None, "nothing new");
+        v.settings = typed("PROTON_LOG=+seh %command%").unwrap();
+        let s = sheet(&page, &v).unwrap();
+        let log = s.rows.iter().find(|r| r.label == "Write a log file").unwrap();
+        assert_eq!((log.chosen, &log.act), (None, &Act::Nothing));
+        v.settings = typed("-name \"Ox").unwrap();
+        assert_eq!(labels_of(&v), "Type your own, Clear");
+    }
+
+    #[test]
+    fn launch_options_from_steam_are_only_shown() {
+        let mut e = entry(State::Managed, true);
+        e.game.as_mut().unwrap().launch = Launch { line: "-mine".into(), is_theirs: true };
+        assert_eq!(launch_typed(&e, &Settings::default(), "-other"), None);
+        let mut v = view(e);
+        v.settings = choose(&v.settings, Path::new("/games/Ox"), |c| c.launch = Some("-ours".into()));
+        let s = sheet(&Page::Launch("/games/Ox".into()), &v).unwrap();
+        assert!(s.text.contains("-mine") && !s.text.contains("-ours") && labels(&s) == ["Back"]);
     }
 
     #[test]

@@ -538,3 +538,77 @@ fn a_game_in_steam_stays_there_while_its_files_change() {
     assert_eq!((status(&plan, FFR), plan.changes.len()), (Status::InSteam(id), 0));
     assert!(plan.games[0].included);
 }
+
+// ---- launch options
+
+fn launch(plan: &Plan) -> (String, bool) {
+    let game = plan.games.iter().find(|g| g.place.ends_with(FFR)).unwrap();
+    (game.launch.line.clone(), game.launch.is_theirs)
+}
+
+fn with_launch(line: &str) -> Choice {
+    Choice { launch: Some(line.into()), ..Choice::default() }
+}
+
+#[test]
+fn launch_options_are_written_changed_and_taken_away() {
+    let mut w = World::new();
+    let place = w.games.join(FFR);
+    assert_eq!(launch(&w.plan()), (String::new(), false));
+    w.options.choices.insert(place.clone(), with_launch("PROTON_LOG=1 %command%"));
+    let plan = w.apply();
+    assert!(
+        matches!(&plan.changes[..], [Change::Add { launch_options, .. }] if launch_options == "PROTON_LOG=1 %command%")
+    );
+    assert_eq!(launch(&plan), ("PROTON_LOG=1 %command%".into(), false));
+    assert_eq!(w.named(FFR)[0].launch_options, "PROTON_LOG=1 %command%");
+    // The library remembers them, also when the folder moves.
+    w.options.choices.clear();
+    assert_eq!(w.plan().changes, vec![]);
+    let moved = w.games.join("Final Fantasy Resonance v1.1");
+    fs::rename(&place, &moved).unwrap();
+    w.apply();
+    assert_eq!(w.named(FFR)[0].launch_options, "PROTON_LOG=1 %command%");
+    // Empty is a choice too.
+    w.options.choices.insert(moved, with_launch(""));
+    let plan = w.apply();
+    assert!(
+        matches!(&plan.changes[..], [Change::Update { field: Field::LaunchOptions, to, .. }] if to.is_empty()),
+        "{:#?}",
+        plan.changes
+    );
+    assert_eq!(w.named(FFR)[0].launch_options, "");
+}
+
+#[test]
+fn launch_options_set_in_steam_are_shown_and_stay() {
+    let mut w = World::new();
+    w.apply();
+    let mut list = w.shortcuts();
+    assert!(list.set(w.named(FFR)[0].app_id, Field::LaunchOptions, "-mine"));
+    fs::write(w.fake.shortcuts(RECENT_USER), list.to_bytes()).unwrap();
+    assert_eq!(launch(&w.plan()), ("-mine".into(), true));
+    w.options.choices.insert(w.games.join(FFR), with_launch("-windowed"));
+    let plan = w.plan();
+    assert_eq!((plan.changes.len(), launch(&plan)), (0, ("-mine".into(), true)));
+}
+
+#[test]
+fn a_shortcut_that_is_taken_over_keeps_its_launch_options_until_they_are_changed_here() {
+    let mut w = World::new();
+    by_hand(&w, &w.games.join(FFR).join("FFRS.exe"));
+    let mut list = w.shortcuts();
+    let id = list.list().last().unwrap().app_id;
+    assert!(list.set(id, Field::LaunchOptions, "-old"));
+    fs::write(w.fake.shortcuts(RECENT_USER), list.to_bytes()).unwrap();
+    assert_eq!(launch(&w.plan()), ("-old".into(), false));
+
+    let include = Choice { include: Some(true), ..Choice::default() };
+    w.options.choices.insert(w.games.join(FFR), include);
+    assert_eq!(launch(&w.apply()), ("-old".into(), false));
+    let now = |w: &World| w.shortcuts().list().into_iter().find(|s| s.app_id == id).unwrap().launch_options;
+    assert_eq!(now(&w), "-old");
+    w.options.choices.insert(w.games.join(FFR), with_launch("-old -windowed"));
+    w.apply();
+    assert_eq!(now(&w), "-old -windowed");
+}

@@ -118,7 +118,7 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     } else if !pose.windowed {
         app.window().set_fullscreen(true);
     }
-    let session = Session::start(|news| later(move |w| w.hear(news)))?;
+    let (session, settings) = Session::start(|news| later(move |w| w.hear(news)))?;
     session.ask(Ask::Scan);
     let (data, lookups) = (here::data_folder()?, session.lookups().clone());
     let album = Album::new(&data, &here::cache_folder()?, &lookups);
@@ -128,7 +128,7 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
         Loader::start(album.clone(), &lookups, |request, picture| later(move |w| w.show_picture(&request, picture)));
     let ring = Keyring::new(&data, &here::home()?);
     let finder = Finder::start(album, ring, &lookups, |ticket, found| later(move |w| w.found(ticket, found)));
-    WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(&app, session, loader, pictures, finder)));
+    WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(&app, session, settings, loader, pictures, finder)));
     with_window(Window::layout);
     connect(&app);
 
