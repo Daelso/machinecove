@@ -414,6 +414,11 @@ mod tests {
             .env("STEAM_COMPAT_DATA_PATH", dir.path().join("link/steamapps/compatdata/5"))
             .spawn()
             .unwrap();
+        // A program that starts has nothing to show for an instant.
+        let surroundings = format!("/proc/{}/environ", child.id());
+        while fs::read(&surroundings).unwrap().is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let during = steam.playing(5);
         let other = steam.playing(6);
         child.kill().unwrap();
