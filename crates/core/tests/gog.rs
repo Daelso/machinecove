@@ -181,16 +181,6 @@ fn the_installers_own_languages_count() {
 }
 
 #[test]
-fn the_flags_for_32_and_64_bit_count() {
-    for (bits_32, bits_64, on_32, on_64) in
-        [(false, false, true, true), (true, false, true, false), (false, true, false, true), (true, true, true, true)]
-    {
-        let when = When { bits_32, bits_64, ..When::default() };
-        assert_eq!((met(when, "en-US", B32), met(when, "en-US", B64)), (Some(on_32), Some(on_64)), "{when:?}");
-    }
-}
-
-#[test]
 fn what_is_not_for_windows_10_is_left_out() {
     assert_eq!(met(When { other_windows: true, ..When::default() }, "en-US", B64), Some(false));
     assert_eq!(met(When::default(), "en-US", B64), Some(true));

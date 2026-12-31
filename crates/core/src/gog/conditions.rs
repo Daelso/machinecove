@@ -160,6 +160,9 @@ fn only(on_32: bool, on_64: bool) -> Option<Bits> {
 }
 
 /// The fields of a file or folder that say when it is installed. An empty text is a field that is not set.
+///
+/// The flags `32bit` and `64bit` are not among them. They only choose between Windows' two system folders, and a file
+/// with either is always installed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct When<'a> {
     pub check: &'a str,
@@ -167,8 +170,6 @@ pub struct When<'a> {
     pub languages: &'a str,
     pub components: &'a str,
     pub tasks: &'a str,
-    pub bits_32: bool,
-    pub bits_64: bool,
     /// It is for versions of Windows that Windows 10 is not among.
     pub other_windows: bool,
 }
@@ -238,9 +239,6 @@ impl Choices {
                 different(languages.map(|name| self.languages.get(&name.to_lowercase()).copied().flatten()))
                     .ok_or_else(|| unknown("language", when.languages))?;
             condition.0.push(Limit::Only(Group { languages: Some(languages), bits: None }));
-        }
-        if let Some(bits) = only(when.bits_32, when.bits_64) {
-            condition.0.push(Limit::Only(Group { languages: None, bits: Some(bits) }));
         }
         let mut taken = !when.other_windows;
         for (what, names, known) in
