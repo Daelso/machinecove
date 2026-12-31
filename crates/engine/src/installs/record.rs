@@ -30,6 +30,18 @@ pub(super) enum State {
     Decided,
     /// The install counts, since this time.
     Finished { at: SystemTime },
+    /// The same, and its installers are being deleted. If that is interrupted, the user decides about the rest.
+    Clearing { at: SystemTime },
+}
+
+impl State {
+    /// Since when the install counts, if it does.
+    pub fn since(self) -> Option<SystemTime> {
+        match self {
+            Self::Finished { at } | Self::Clearing { at } => Some(at),
+            Self::Working | Self::Placing | Self::Decided => None,
+        }
+    }
 }
 
 /// What one installer brought. The game comes first, then its DLC.
@@ -60,7 +72,8 @@ pub(super) struct Record {
     pub products: Vec<Product>,
     /// Everything that was unpacked. Empty before that is done.
     pub files: Vec<Kept>,
-    /// The `.exe` and the slices of all installers.
+    /// The `.exe` and the slices of all installers. Once they are being deleted, with their whole paths and in the order
+    /// in which they go.
     pub installers: Vec<Stamp>,
 }
 
@@ -75,6 +88,11 @@ impl Record {
         self.root.join(&self.name)
     }
 
+    fn can_name_its_installers(&self) -> bool {
+        let is_whole = |path: &Path| path.is_absolute() && path.file_name().is_some();
+        !self.installers.is_empty() && self.installers.iter().all(|stamp| is_whole(&stamp.path))
+    }
+
     pub fn bytes(&self) -> u64 {
         self.files.iter().fold(0, |sum, file| sum.saturating_add(file.size))
     }
@@ -87,6 +105,7 @@ impl Record {
             && self.files.iter().all(|file| is_safe_path(&file.path))
             // Without files, any folder would look like the complete game.
             && (self.state == State::Working || !self.files.is_empty())
+            && (!matches!(self.state, State::Clearing { .. }) || self.can_name_its_installers())
     }
 }
 

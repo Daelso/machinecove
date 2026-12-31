@@ -31,7 +31,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 /// How much is read and written at a time.
-const PIECE: usize = 256 * 1024;
+pub(super) const PIECE: usize = 256 * 1024;
 /// How many pieces may wait to be written.
 const WAITING: usize = 8;
 /// How long the watcher hears nothing while no piece arrives.
@@ -86,8 +86,8 @@ impl OpenInstaller {
     }
 
     /// The `.exe`, then the slices. For deleting them, together with [`Tree::is_same`].
-    pub fn files(&self) -> impl Iterator<Item = (&Path, &File)> {
-        self.files.iter().map(|(stamp, file)| (stamp.path.as_path(), file))
+    pub fn files(&self) -> impl Iterator<Item = (&Stamp, &File)> {
+        self.files.iter().map(|(stamp, file)| (stamp, file))
     }
 }
 
@@ -297,7 +297,7 @@ fn read_entries(installer: &OpenInstaller, wanted: &[Wanted], outlet: &Outlet) -
     let (exe, mut file) = installer.files().next().ok_or(Trouble::OtherSlices)?;
     file.rewind()?;
     let inno = Inno::new(BufReader::with_capacity(PIECE, Stoppable { inner: file, stop }))?;
-    let mut inno = inno.located_at(exe);
+    let mut inno = inno.located_at(&exe.path);
     if inno.slice_paths() != installer.slices {
         return Err(Trouble::OtherSlices);
     }
@@ -437,7 +437,7 @@ impl Writer<'_> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

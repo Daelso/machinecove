@@ -1,5 +1,7 @@
-//! Installing GOG games from their offline installers. An installer is only ever read, never run.
+//! Installing GOG games from their offline installers. An installer is only ever read, never run. It stays as it is,
+//! unless the user wants it deleted after a checked install.
 
+mod delete;
 pub mod read;
 mod record;
 mod settle;
@@ -7,7 +9,7 @@ mod steps;
 pub mod unpack;
 
 pub use record::WORK_FOLDER;
-pub use settle::{Case, Decision, Installed, Unsettled, WorkCopy};
+pub use settle::{Case, Decision, Installed, Rest, Unsettled, WorkCopy};
 pub use steps::{Done, Installs, Order, Outlook};
 
 use crate::Result;
@@ -35,12 +37,13 @@ pub enum Step {
         all: u64,
     },
     Placing,
+    /// Removing what is not needed any more: an unfinished copy, or the installer.
     CleaningUp,
 }
 
 impl Step {
-    /// Whether Cancel may stop the work here. While a game gets its place it may not, and clearing up is what Cancel
-    /// leads to.
+    /// Whether Cancel may stop the work here. While a game gets its place it may not. Clearing up is what Cancel leads
+    /// to, or it comes after an install that counts already.
     pub fn can_stop(self) -> bool {
         !matches!(self, Self::Placing | Self::CleaningUp)
     }

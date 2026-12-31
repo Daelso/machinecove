@@ -6,7 +6,8 @@
 //!
 //! Nothing here may depend on code that runs when something is dropped: when the power goes, no code runs.
 
-use super::read::{Contents, Setup, Stamp};
+use super::delete::{Outcome, keep, read_back};
+use super::read::{Contents, Setup};
 use super::record::{FORMAT, Product, Record, Records, State};
 use super::settle::{must_open, remove_work, sync, trouble};
 use super::unpack::{Kept, OpenInstaller, unpack};
@@ -49,6 +50,7 @@ pub struct Order {
     /// The games folder that gets the new folder.
     pub root: PathBuf,
     pub wants: Wants,
+    /// Only once the game was read back from the drive and counts, and only if its program was found.
     pub delete_installers: bool,
 }
 
@@ -149,7 +151,8 @@ impl Installs<'_> {
     }
 
     /// Installs a game with its DLC. After an error there is no new folder with the game's name, unless the error says
-    /// so.
+    /// so, and the installer is still there. If only deleting the installer failed, that is no error: see
+    /// [`Done::kept`].
     pub fn install(&self, order: &Order, watch: &dyn Watch) -> Result<Done> {
         let _lock = self.must_lock()?;
         let (job, mut record) = self.check(order, watch).map_err(|e| nothing(&e))?;
@@ -172,9 +175,14 @@ impl Installs<'_> {
         let work = job.root.path().join(record.work());
         let place = record.place();
         let exe = found.exe.and_then(|exe| Some(place.join(exe.strip_prefix(&work).ok()?)));
-        let stays = |stamp: &Stamp| (stamp.path.clone(), "MachineCove cannot delete installers yet".into());
-        let kept = if order.delete_installers { record.installers.iter().map(stays).collect() } else { Vec::new() };
-        Ok(Done { place, title: found.title.text, exe, deleted: Vec::new(), kept })
+        let Outcome { deleted, kept } = match &exe {
+            _ if !order.delete_installers => Outcome::default(),
+            Some(_) => self.delete_installers(&job.installers, &mut record, &job.root, watch),
+            None => {
+                keep(&job.installers, "The program of the game was not found, so the installer may still be needed")
+            }
+        };
+        Ok(Done { place, title: found.title.text, exe, deleted, kept })
     }
 
     /// Everything that can be known before something is written.
@@ -242,6 +250,9 @@ impl Installs<'_> {
 
         watch.step(Step::Writing)?;
         sync(&work)?;
+        if job.order.delete_installers {
+            read_back(&work, &record.files, watch)?;
+        }
         watch.step(Step::Writing)?;
         must_be_as_unpacked(&work, &record.files, folders(&job.contents))?;
         Ok(found)

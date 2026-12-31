@@ -166,6 +166,7 @@ pub struct FakeSetup {
     components: Vec<(String, String, String)>,
     tasks: Vec<(String, bool, String)>,
     slices: Option<usize>,
+    built_as: String,
     one_chunk: bool,
     chunks: Packing,
     headers: Option<u32>,
@@ -197,6 +198,7 @@ impl FakeSetup {
             components: Vec::new(),
             tasks: Vec::new(),
             slices: None,
+            built_as: String::new(),
             one_chunk: false,
             chunks: Packing::Stored,
             headers: None,
@@ -321,6 +323,12 @@ impl FakeSetup {
     /// A task with a check of its own.
     pub fn task_when(mut self, name: &str, ticked: bool, check: &str) -> Self {
         self.tasks.push((name.into(), ticked, check.into()));
+        self
+    }
+
+    /// The name that the installer was built with, without its ending. It looks for its slices under this one too.
+    pub fn built_as(mut self, name: &str) -> Self {
+        self.built_as = name.into();
         self
     }
 
@@ -500,7 +508,7 @@ impl FakeSetup {
             &version,
             "{code:GetDefaultInstallPath|SOFTWARE\\GOG.com}",
             "{code:WindowsGroupName}",
-            "", // the installer's file name, which GOG leaves out
+            &self.built_as, // the installer's file name, which GOG leaves out
             "{app}",
             "", // the uninstaller's name
             "{app}\\gog.ico",

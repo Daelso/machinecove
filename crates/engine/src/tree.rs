@@ -230,6 +230,11 @@ impl Tree {
         Ok(is_file && number_of(&there) == number_of(&rustix::fs::fstat(file)?))
     }
 
+    /// Whether both are the same folder, whichever way led to them.
+    pub fn is_same_folder(&self, other: &Self) -> Result<bool> {
+        Ok(number_of(&rustix::fs::fstat(&self.root)?) == number_of(&rustix::fs::fstat(&other.root)?))
+    }
+
     /// Waits until everything on this drive is really on it.
     pub fn sync(&self) -> Result<()> {
         rustix::fs::syncfs(&self.root)?;
