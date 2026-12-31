@@ -1,6 +1,7 @@
 //! The pages for backing up and restoring saves: what each one lists, and what it needs to know first. No drawing
 //! and no files here.
 
+use crate::installs;
 use crate::menu::{Act, Page, Row, Sheet};
 use crate::session::{Entry, View};
 use jiff::{ToSpan, Zoned};
@@ -358,11 +359,25 @@ fn nothing_known(title: &str, view: &View) -> Sheet {
     page(title, text, rows)
 }
 
-/// Where the lamp goes when a page changes under it: it stays with what it was on, not with the number of the row.
+/// Where the lamp goes when a page changes under it: it stays with what it was on, not with the number of the row. If
+/// that is gone, it never goes to the switch for deleting an installer, which nobody would expect there.
 pub fn lamp(old: &Sheet, at: usize, new: &Sheet) -> usize {
-    let act = old.rows.get(at).map(|r| &r.act).filter(|a| !matches!(a, Act::Back | Act::Nothing));
-    let same = act.and_then(|act| new.rows.iter().position(|r| r.act == *act));
-    same.unwrap_or(at).min(new.rows.len().saturating_sub(1))
+    // Nobody chose the way back while it was all there was.
+    let lit = old.rows.get(at).filter(|row| row.act != Act::Back || old.rows.len() > 1);
+    let same = lit.and_then(|lit| {
+        let by_act = || new.rows.iter().position(|row| row.act == lit.act);
+        let by_label = || {
+            let all = new.rows.iter().enumerate().filter(|(_, row)| row.label == lit.label);
+            all.map(|(i, _)| i).min_by_key(|i| i.abs_diff(at))
+        };
+        let is_plain = matches!(lit.act, Act::Nothing | Act::Back);
+        if is_plain { by_label() } else { by_act().or_else(by_label) }
+    });
+    same.unwrap_or_else(|| {
+        let at = at.min(new.rows.len().saturating_sub(1));
+        let may_be_lit = |i: &usize| new.rows.get(*i).is_some_and(|row| !installs::deletes_installers(row));
+        (0..=at).rev().find(may_be_lit).unwrap_or(at)
+    })
 }
 
 /// The first few, so that a long list leaves room for the rest of the page.
@@ -1535,6 +1550,9 @@ mod tests {
         let empty = waiting("Backup");
         assert_eq!(lamp(&empty, 0, &after), 0);
         assert_eq!(lamp(&after, after.rows.len() - 1, &empty), 0);
+        // On a full page somebody did, and then it must not become something else.
+        assert_eq!((before.rows[2].label.as_str(), after.rows.last().unwrap().label.as_str()), ("Delete", "Back"));
+        assert_eq!(lamp(&before, before.rows.len() - 1, &after), after.rows.len() - 1);
     }
 
     #[test]

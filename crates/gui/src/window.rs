@@ -61,8 +61,8 @@ pub struct Window {
     /// The open pages of the panel, each with its chosen row.
     pages: Vec<(Page, usize)>,
     sheet: Sheet,
-    /// The page that it is of.
-    shown: Option<Page>,
+    /// What each open page last looked like, to find the row again that the lamp was on.
+    seen: Vec<(Page, Sheet)>,
     typing: Option<Typing>,
     looking: bool,
     /// The view does not yet show what is in the folders.
@@ -116,7 +116,7 @@ impl Window {
             asked: HashSet::new(),
             pages: Vec::new(),
             sheet: Sheet { title: String::new(), text: String::new(), rows: Vec::new() },
-            shown: None,
+            seen: Vec::new(),
             typing: None,
             looking: false,
             behind: false,
@@ -761,21 +761,24 @@ impl Window {
         self.view.now = jiff::Zoned::now();
         if let Some(wait) = self.busy.as_ref().filter(|_| is_waiting) {
             self.sheet = Sheet { title: wait.title.clone(), text: wait.text.clone(), rows: Vec::new() };
-            self.shown = None;
         } else {
             // A page about a game that is gone closes by itself.
             while let Some((page, at)) = self.pages.last_mut() {
                 if let Some(sheet) = menu::sheet(page, &self.view) {
-                    *at = (*at).min(sheet.rows.len().saturating_sub(1));
-                    if matches!(page, Page::Saves(_) | Page::Installs(_)) && self.shown.as_ref() == Some(page) {
-                        *at = saves::lamp(&self.sheet, *at, &sheet);
+                    if matches!(page, Page::Saves(_) | Page::Installs(_)) {
+                        if let Some((_, old)) = self.seen.iter().find(|(seen, _)| seen == page) {
+                            *at = saves::lamp(old, *at, &sheet);
+                        }
+                        self.seen.retain(|(seen, _)| seen != page);
+                        self.seen.push((page.clone(), sheet.clone()));
                     }
-                    self.shown = Some(page.clone());
+                    *at = (*at).min(sheet.rows.len().saturating_sub(1));
                     self.sheet = sheet;
                     break;
                 }
                 self.pages.pop();
             }
+            self.seen.retain(|(seen, _)| self.pages.iter().any(|(page, _)| page == seen));
         }
         if let Some((page, _)) = self.pages.last().filter(|_| self.busy.is_none()) {
             for ask in self.view.saves.wants(page) {

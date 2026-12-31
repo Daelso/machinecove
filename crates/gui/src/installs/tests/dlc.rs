@@ -105,7 +105,8 @@ fn nothing_can_be_installed_before_the_dlc_were_looked_at() {
     let mut view = bench.with_dlc(&cave(), &[dlc("2", "Bats")]);
     let page = Page::Installs(InstallsPage::Offer(bench.key()));
     let before = bench.show(&view);
-    assert_eq!((labels(&before), dlc_row(&before).1), (vec![FOLDER, "DLC", DELETE], "Looking at them"));
+    assert_eq!((labels(&before), dlc_row(&before).1), (vec![FOLDER, "DLC", DELETE, "Install"], "Looking at them"));
+    assert_eq!(waiting(&before), "Looking at the folder");
     let asks = wants(&page, &mut view);
     assert!(matches!(&asks[..], [InstallsAsk::Fits(_)]), "how much space it needs is not known yet: {asks:?}");
     assert!(wants(&page, &mut view).is_empty(), "still on its way");
@@ -120,7 +121,7 @@ fn nothing_can_be_installed_before_the_dlc_were_looked_at() {
     let lake = bench.named("setup_lake", &dlc("3", "Lake").build_id("5"));
     let Some(Offer::Ready { addons, .. }) = view.entries[0].offer.as_deref_mut() else { panic!() };
     addons.push(lake);
-    assert_eq!(labels(&bench.show(&view)), [FOLDER, "DLC", DELETE]);
+    assert_eq!(waiting(&bench.show(&view)), "Looking at the folder");
     assert_eq!(labels(&bench.looked(&mut view)), [FOLDER, "DLC: 1 of 2", DELETE, "Install"]);
 }
 
@@ -340,7 +341,7 @@ fn a_drive_that_is_too_full_for_all_may_have_room_for_less() {
     let page = Page::Installs(InstallsPage::Dlc(bench.key()));
     let look = |view: &mut View| while answer(view, &page, |_| Ok(9_000_000_000)) > 0 {};
     look(&mut view);
-    assert_eq!(labels(&bench.show(&view)), [FOLDER, "DLC: 2 of 2", DELETE]);
+    assert_eq!(waiting(&bench.show(&view)), "Not enough space");
     let text = show(InstallsPage::Dlc(bench.key()), &view).text;
     assert!(text.contains("this needs 13 GB, and 9.0 GB are free"), "{text}");
     let Act::Installs(Do::Pick(installer, pick)) = show(InstallsPage::Dlc(bench.key()), &view).rows[0].act.clone()

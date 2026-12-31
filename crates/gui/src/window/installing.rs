@@ -302,6 +302,80 @@ fn offered(window: &Window) -> Option<&Order> {
     })
 }
 
+// ---- the lamp
+
+const DELETE: &str = "Delete the installer afterwards";
+
+impl Desk {
+    /// The row that the lamp is on.
+    fn lit(&self) -> &str {
+        let at = self.window.pages.last().map_or(0, |(_, at)| *at);
+        self.window.sheet.rows.get(at).map_or("none", |row| row.label.as_str())
+    }
+
+    fn press(&mut self, action: Action, times: usize) {
+        (0..times).for_each(|_| self.window.act(action));
+    }
+
+    /// Looks through the folders again. The lamp stays on this row, whatever comes and goes.
+    fn look_again_with(&mut self, lit: &str, is_there: impl Fn(&Window) -> bool) {
+        self.window.session.ask(Ask::Scan);
+        while !is_there(&self.window) {
+            self.hear();
+            assert_eq!(self.lit(), lit, "{:?}", self.labels());
+        }
+    }
+}
+
+/// The worker says nothing before this test listens, so the page is as the user first sees it.
+#[test]
+fn a_press_that_comes_before_the_answer_does_nothing() {
+    let world = World::new(&cave());
+    let mut desk = world.opened();
+    desk.press(Action::Choose, 1);
+    assert_eq!(desk.labels(), ["Folder", DELETE, "Install"]);
+    desk.press(Action::Move(Step::Down), 3);
+    desk.press(Action::Choose, 1);
+    assert_eq!((desk.lit(), desk.window.busy.is_some()), ("Install", false));
+    while offered(&desk.window).is_none() {
+        assert_eq!(desk.lit(), "Install");
+        desk.hear();
+    }
+    assert_eq!(desk.lit(), "Install");
+    assert!(!offered(&desk.window).unwrap().delete_installers);
+    assert_eq!(world.records(), 0);
+}
+
+#[test]
+fn the_lamp_stays_on_install_when_a_dlc_comes_and_goes() {
+    let world = World::new(&cave());
+    let mut desk = world.at_the_installer();
+    desk.press(Action::Move(Step::Down), 2);
+    let exe = lake().write(&world.games(), "lake").unwrap();
+    desk.look_again_with("Install", |w| offered(w).is_some_and(|order| order.setups.len() == 2));
+    fs::remove_file(&exe).unwrap();
+    desk.look_again_with("Install", |w| offered(w).is_some_and(|order| order.setups.len() == 1));
+}
+
+/// The row it was on is gone. The next one would be the switch, and whoever presses A has not read it.
+#[test]
+fn the_lamp_never_lands_on_the_switch_for_deleting() {
+    for is_on_its_page in [false, true] {
+        let world = World::new(&cave());
+        let exe = lake().write(&world.games(), "lake").unwrap();
+        let mut desk = world.at_the_installer();
+        desk.press(Action::Move(Step::Down), 1);
+        assert_eq!(desk.lit(), "DLC: 1 of 1");
+        if is_on_its_page {
+            desk.press(Action::Choose, 1);
+        }
+        fs::remove_file(&exe).unwrap();
+        desk.window.session.ask(Ask::Scan);
+        desk.until(|w| offered(w).is_some_and(|order| order.setups.len() == 1));
+        assert_eq!((desk.labels(), desk.lit()), (vec!["Folder", DELETE, "Install"], "Folder"));
+    }
+}
+
 // ---- with DLC
 
 fn bats() -> FakeSetup {

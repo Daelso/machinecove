@@ -346,6 +346,11 @@ fn pick(setup: &Setup, pick: Pick) -> Act {
     Act::Installs(Do::Pick(setup.stamp.clone(), pick))
 }
 
+/// Whether this is the switch for deleting the installer.
+pub fn deletes_installers(row: &Row) -> bool {
+    matches!(row.act, Act::Installs(Do::Pick(_, Pick::Delete(_))))
+}
+
 /// The page that a tile opens.
 pub fn page_of(entry: &Entry) -> Page {
     let key = entry.key.clone();
@@ -635,11 +640,19 @@ fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
     };
     let act = pick(setup, Pick::Delete(!on));
     rows.push(Row { chosen: Some(on), ..Row::new("Delete the installer afterwards", detail, act) });
-    // The last one, so that nothing above it moves when it comes, and nobody chooses it unread.
-    if let Some((folder, Room::Enough(_))) = room {
-        let detail = if on { "The installer is deleted once the game is complete" } else { "The installer stays" };
-        rows.push(Row::new("Install", detail, ask(InstallsAsk::Install(order(choice, folder, on)))));
-    }
+    // Always there and always the last one, so that nothing moves when the worker answers, and nobody presses A on
+    // something else.
+    let (detail, act) = match room {
+        Some((folder, Room::Enough(_))) => {
+            let detail = if on { "The installer is deleted once the game is complete" } else { "The installer stays" };
+            (detail, ask(InstallsAsk::Install(order(choice, folder, on))))
+        }
+        Some((_, Room::Unknown)) => ("Looking at the folder", Act::Nothing),
+        Some((_, Room::TooFull(_))) => ("Not enough space", Act::Nothing),
+        Some((_, Room::None(_))) => ("This folder cannot be used", Act::Nothing),
+        None => ("Choose the folder first", Act::Nothing),
+    };
+    rows.push(Row::new("Install", detail, act));
     page(title, lines.join("\n").trim_end(), rows)
 }
 
@@ -1015,14 +1028,36 @@ mod tests {
         let bench = Bench::new();
         let mut view = bench.view(&cave());
         let page = Page::Installs(InstallsPage::Offer(bench.key()));
-        assert_eq!(labels(&bench.show(&view)), [FOLDER, DELETE]);
+        assert_eq!(labels(&bench.show(&view)), [FOLDER, DELETE, "Install"]);
         assert!(bench.show(&view).text.contains("Looking at"));
         assert_eq!(wants(&page, &mut view).len(), 2, "one for each games folder");
         assert!(wants(&page, &mut view).is_empty(), "still on its way");
         // Nothing that is there already moves when the answer comes.
         view.installers = InstallsView::default();
         let (before, after) = (bench.show(&view), bench.looked(&mut view));
-        assert_eq!(before.rows[..], after.rows[..2]);
+        assert_eq!((&before.rows[..2], labels(&before)), (&after.rows[..2], labels(&after)));
+    }
+
+    /// What it says while it cannot be used. Then it does nothing.
+    fn waiting(sheet: &Sheet) -> &str {
+        let row = sheet.rows.last().unwrap();
+        assert_eq!((row.label.as_str(), &row.act), ("Install", &Act::Nothing));
+        &row.detail
+    }
+
+    #[test]
+    fn install_is_always_the_last_row_and_says_what_it_waits_for() {
+        let bench = Bench::new();
+        let mut view = bench.view(&cave());
+        assert_eq!(waiting(&bench.show(&view)), "Looking at the folder");
+        let page = Page::Installs(InstallsPage::Offer(bench.key()));
+        answer(&mut view, &page, |_| Ok(2_000_000_000));
+        assert_eq!(waiting(&bench.show(&view)), "Not enough space");
+        view.installers = InstallsView::default();
+        answer(&mut view, &page, |_| Err("it is read only".into()));
+        assert_eq!(waiting(&bench.show(&view)), "This folder cannot be used");
+        view.settings.folders = vec![CARD.into()];
+        assert_eq!(waiting(&bench.show(&view)), "Choose the folder first");
     }
 
     #[test]
@@ -1051,7 +1086,7 @@ mod tests {
         let own = bench.dir.path().to_path_buf();
         answer(&mut view, &page, |root| Ok(if root == own { 2_000_000_000 } else { 90_000_000_000 }));
         let s = bench.show(&view);
-        assert_eq!(labels(&s), [FOLDER, DELETE]);
+        assert_eq!(labels(&s), [FOLDER, DELETE, "Install"]);
         assert!(s.text.contains("not enough space") && s.text.contains("4.3 GB"), "{}", s.text);
         assert!(s.text.contains("2.0 GB are free") && s.text.contains("Another games folder has room"), "{}", s.text);
 
@@ -1070,7 +1105,7 @@ mod tests {
         let page = Page::Installs(InstallsPage::Offer(bench.key()));
         answer(&mut view, &page, |root| Err(format!("{}: it is read only", root.display())));
         let s = bench.show(&view);
-        assert_eq!(labels(&s), [FOLDER, DELETE]);
+        assert_eq!(labels(&s), [FOLDER, DELETE, "Install"]);
         assert!(s.text.contains("read only") && !s.text.contains("has room"), "{}", s.text);
         let folders = show(InstallsPage::Folder(bench.key()), &view);
         assert!(folders.rows.iter().all(|r| matches!(r.act, Act::Nothing | Act::Back)), "{folders:#?}");
@@ -1086,7 +1121,7 @@ mod tests {
         choose(&mut view, &folders, "Games");
         view.settings.folders.pop();
         let s = bench.show(&view);
-        assert_eq!(labels(&s), [FOLDER, DELETE]);
+        assert_eq!(labels(&s), [FOLDER, DELETE, "Install"]);
         assert!(s.text.contains("Choose the games folder"), "{}", s.text);
         // The nearest one counts if games folders lie in each other.
         view.installers = InstallsView::default();
@@ -1119,7 +1154,7 @@ mod tests {
         assert!(page.text.contains("Dutch"), "{}", page.text);
         choose(&mut view, &page, "Polish");
         // Another language can have another size.
-        assert_eq!(labels(&bench.show(&view)), [FOLDER, "Language", DELETE]);
+        assert_eq!(waiting(&bench.show(&view)), "Looking at the folder");
         assert_eq!(order(&bench.looked(&mut view)).wants.language, "pl-PL");
 
         let no_english = FakeSetup::gog("1", "Dark Cave")
