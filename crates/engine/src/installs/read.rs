@@ -119,7 +119,7 @@ impl fmt::Display for Concern {
         // The folders of Windows have names in the installer that say nothing to a player.
         let name = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or(path).to_string();
         match self {
-            Self::WindowsPart(name) => write!(f, "It comes with {name}, which MachineCove does not install"),
+            Self::WindowsPart(name) => write!(f, "{name} is not installed with it"),
             Self::Program(name) => write!(f, "Its installer would run {name}"),
             Self::Files { first, count: 1 } => {
                 write!(f, "A file belongs in another folder of Windows: {}", name(first))

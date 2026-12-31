@@ -1222,11 +1222,7 @@ mod tests {
         let physx = cave().dependency("__redist/PhysX/x.exe", b"x").registry(LOCAL_MACHINE, "SOFTWARE\\Ox", "a", "b");
         let no_program = cave().info("");
         for (fake, reason, words) in [
-            (
-                physx,
-                "the game may not start",
-                "This game may not start:\nIt comes with PhysX, which MachineCove does not install",
-            ),
+            (physx, "the game may not start", "This game may not start:\nPhysX is not installed with it"),
             (no_program, "its program is not known", "Its program is not known yet"),
         ] {
             let mut view = bench.view(&fake);
