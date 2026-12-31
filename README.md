@@ -21,6 +21,7 @@ Point MachineCove at the folder that holds your games and it does those steps fo
 - **Sets title, pictures and Proton version.** Cover, banner, logo and icon come from Steam's store, from the game
   itself, or from SteamGridDB with your own key. You can also choose the cover. What nobody has gets painted.
 - **Needs only a controller.** You can add games straight from Gaming Mode.
+- **Backs up saves.** Press Y on a game to back up its saves or to go back to an earlier backup.
 - **Is careful with Steam's files.** You see every change first, a backup is made, and the last change can be taken
   back.
 
@@ -28,7 +29,8 @@ Point MachineCove at the folder that holds your games and it does those steps fo
 
 The goal is simple: a game you copied to your machine should be as easy to start as one you installed from Steam.
 
-- It never changes, moves or deletes your games or their saves.
+- It never changes, moves or deletes your games. It touches their saves only when you restore a save backup, and it
+  makes a copy of the present ones first.
 - It leaves shortcuts you made yourself alone, unless you ask it to manage one.
 - It does not download games, and has nothing to do with DRM or licence checks. It is for games you already have.
 - It handles Windows games with an `.exe`. Emulators, emulated games and recompiled ports are skipped, because other
@@ -73,7 +75,7 @@ curl -fsSL https://github.com/Daelso/machinecove/releases/latest/download/instal
 ```
 
 Your games stay in Steam. To take those out as well, do that in MachineCove first: press **Y** on a game. Settings and
-backups stay in `~/.local/share/machinecove` until you delete that folder.
+backups, also those of your saves, stay in `~/.local/share/machinecove` until you delete that folder.
 
 ## First start
 
@@ -103,7 +105,7 @@ below it.
 |---|---|---|
 | D-pad | Arrow keys | Look around |
 | A | Enter | Tick a game, or leave it out |
-| Y | O | Change title, cover, program, Proton or launch options |
+| Y | O | Change title, cover, program, Proton or launch options, and back up saves |
 | X | X | Add the ticked games to Steam |
 | ☰ | Esc | Menu |
 
@@ -118,6 +120,26 @@ Steam, and would reset it.
 store does not have, and lets you choose among covers. Copy your free API key from steamgriddb.com (Preferences → API)
 into a text file called `steamgriddb.txt`, and put it in your home folder. MachineCove finds it, tests it, stores it
 where only you can read it, and deletes the text file.
+
+## Back up saves
+
+Press **Y** on a game that is in Steam, and choose **Saves**. Steam keeps running, and nothing leaves your machine.
+
+- **You see what was found first,** with its size and date. If MachineCove is not sure where the saves are, it says so,
+  and you choose the folders. It remembers them for the next time.
+- **Restoring replaces the present saves** with those of the backup, after a copy of the present ones was made. If
+  anything goes wrong, or the power goes, they are put back. MachineCove does this when it opens the next time.
+- **Your own backups stay** until you delete them. Of the copies from before a restore, each game keeps the newest five.
+- **They are ordinary zip files** in `~/.local/share/machinecove/saves`. For another drive, such as an SD card: Menu →
+  Where save backups go.
+- **The game has to be closed,** and must have been started once, because Proton makes its folders only then.
+
+To know where games keep their saves, MachineCove can download a list. It asks before it does. The
+[Ludusavi](https://github.com/mtkennerly/ludusavi-manifest) project makes this list from
+[PCGamingWiki](https://www.pcgamingwiki.com). Without it, MachineCove looks in the usual folders.
+
+What it cannot do: back up saves that a game keeps in the Windows registry (it tells you if the list knows of any), or
+do anything by itself. Steam Cloud is for games from the store and does not look after the ones you add.
 
 ## How I use it
 
@@ -144,7 +166,8 @@ next start.
   MachineCove at the installed folder.
 - **Not ready.** Files are still arriving, or changed less than a minute ago.
 - **Take back the last change.** Menu → Take back the last change. Everything you did in Steam since then stays.
-- **Go back to an older backup.** `machinecove restore` lists the last ten. This puts back Steam's complete files, so it
+- **Go back to an older backup of Steam's files.** `machinecove restore` lists the last ten. This has nothing to do with
+  saves. It puts back Steam's complete files, so it
   also undoes newer shortcuts and may sign you out of Steam.
 - **An update was bad.** `machinecove update --go-back` (not for the Flatpak).
 
@@ -155,11 +178,12 @@ Where `machinecove` is depends on how you installed it: `~/.local/bin/machinecov
 ## Privacy and safety
 
 - To find pictures, MachineCove sends the titles of your games to Steam's store, and to SteamGridDB if you added a key.
-  It also asks GitHub for new versions when you choose to update. It sends nothing else, and has no accounts or
-  statistics.
+  It also asks GitHub for new versions when you choose to update, and for the list of save places when you choose to
+  get that. It sends nothing else, and has no accounts or statistics.
 - Menu → Look for pictures online turns the search off. No titles are sent then, and new games get painted pictures.
   The commands below follow the same switch.
-- Backups contain Steam's own settings, which hold your sign-in, so only your user can read them. Do not share them.
+- A save backup from somebody else can put any file where the game keeps its saves. Restore only your own.
+- The backups of Steam's files contain its settings, which hold your sign-in, so only your user can read them. Do not share them.
 - Updates are signed. MachineCove, or Flatpak, checks the signature before it uses one. The installer comes from GitHub
   over HTTPS and checks the download's checksum, so the first install relies on GitHub.
 
@@ -189,7 +213,7 @@ cargo test --workspace                       # uses pretend Steam folders, never
 | Folder | What it does |
 |---|---|
 | `crates/core` | Finding programs and titles, and Steam's file formats. No file access |
-| `crates/engine` | Scanning, planning, applying, backups, pictures, updates |
+| `crates/engine` | Scanning, planning, applying, backups, saves, pictures, updates |
 | `crates/gui` | The window |
 | `crates/cli` | The program and its commands |
 | `packaging` | Installer, AppImage, Flatpak and the website |
