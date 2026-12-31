@@ -28,6 +28,8 @@ pub(super) struct Choice<'a> {
     pub dlc: Vec<Dlc<'a>>,
     /// Whether the worker has looked at the DLC. Before that, what is ticked is only a guess.
     pub is_known: bool,
+    /// Other installers that are not ready. Each could be DLC for this game.
+    pub coming: Vec<String>,
 }
 
 pub(super) struct Dlc<'a> {
@@ -48,7 +50,7 @@ enum Ticked {
 impl<'a> Choice<'a> {
     /// `None` if this is no installer that can be used as it is.
     pub fn of(key: &str, view: &'a View) -> Option<Self> {
-        let Offer::Ready { setup: game, addons, unusable } = offered(key, view)?.1 else { return None };
+        let Offer::Ready { setup: game, addons, unusable, coming } = offered(key, view)?.1 else { return None };
         let languages = languages(game, addons);
         let wants = Wants { language: language(game, &languages, view), bits: game.bits() };
         let fits = view.installers.fits(game, addons, &wants);
@@ -64,7 +66,9 @@ impl<'a> Choice<'a> {
             let why = sentence(&one.refusal.to_string());
             Dlc { name: short_name(game, &one.title), setup: None, state: Ticked::Never(why.clone(), why), bytes: 0 }
         }));
-        Some(Self { game, wants, languages, asks_language, dlc, is_known: addons.is_empty() || fits.is_some() })
+        let is_known = addons.is_empty() || fits.is_some();
+        let coming = coming.iter().map(|title| start(&short_name(game, title), 40)).collect();
+        Some(Self { game, wants, languages, asks_language, dlc, is_known, coming })
     }
 
     /// The installers for all that goes in: the game first.
@@ -117,7 +121,8 @@ impl<'a> Choice<'a> {
         let left_out: Vec<String> = self.dlc.iter().filter(|one| !one.is_on()).map(|one| one.name.clone()).collect();
         let (all, on) = (self.dlc.len(), self.dlc.len() - left_out.len());
         let detail = match left_out.as_slice() {
-            [] => "All of them go in".into(),
+            [] if self.coming.is_empty() => "All of them go in".into(),
+            [] => "All that are ready go in".into(),
             _ if on == 0 => "None of them goes in".into(),
             [one, other] => format!("Without {one} and {other}"),
             _ => format!("Without {}", first_few(left_out, 2)),

@@ -464,6 +464,9 @@ pub fn sheet(at: &InstallsPage, view: &View) -> Option<Sheet> {
                     another_version(title, setup, installed, version.as_deref(), view)
                 }
                 Offer::AddonAlone { .. } => page(title, sentence(&offer.to_string()), vec![back("Back")]),
+                Offer::AddonEarly { .. } => {
+                    page(title, sentence(&offer.to_string()), vec![Row::new("Look again", "", Act::Scan), back("Back")])
+                }
             }
         }
         InstallsPage::Folder(key) => folders(&Choice::of(key, view)?, view),
@@ -612,6 +615,14 @@ fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
             lines.push(format!("and {more} more"));
         }
         lines.push(String::new());
+    }
+    if !choice.coming.is_empty() {
+        let it = if choice.coming.len() == 1 { "this" } else { "one of them" };
+        if concerns.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push(format!("Not ready yet: {}", first_few(choice.coming.clone(), 2)));
+        lines.push(format!("If {it} is DLC for the game, wait for it. DLC cannot be added later yet.\n"));
     }
     lines.push(match program(setup) {
         Some(path) => format!("Program: {}", readable(path)),
@@ -899,7 +910,7 @@ mod tests {
 
         /// The view with this installer in the first of two games folders.
         fn view(&self, fake: &FakeSetup) -> View {
-            self.offering(Offer::Ready { setup: self.setup(fake), addons: vec![], unusable: vec![] })
+            self.offering(Offer::Ready { setup: self.setup(fake), addons: vec![], unusable: vec![], coming: vec![] })
         }
 
         fn offering(&self, offer: Offer) -> View {
@@ -1256,7 +1267,7 @@ mod tests {
             let time = SystemTime::now() - Duration::from_secs(hours * 3600);
             File::options().write(true).open(&exe).unwrap().set_modified(time).unwrap();
             let setup = read(&exe, Duration::ZERO, &Memory::default()).unwrap();
-            view.entries = vec![bench.entry(Offer::Ready { setup, addons: vec![], unusable: vec![] })];
+            view.entries = vec![bench.entry(Offer::Ready { setup, addons: vec![], unusable: vec![], coming: vec![] })];
             assert_eq!(offer(&mut view), ("en-US".into(), false));
             let s = bench.show(&view);
             choose(&mut view, &s, DELETE);
@@ -1331,6 +1342,9 @@ mod tests {
             let s = bench.show(&bench.offering(Offer::AddonAlone { setup: setup(), game }));
             assert_eq!((s.text.as_str(), labels(&s)), (words, vec!["Back"]));
         }
+        let s = bench.show(&bench.offering(Offer::AddonEarly { setup: setup() }));
+        let words = "This is DLC. It goes in together with its game, once that game's installer is ready.";
+        assert_eq!((s.text.as_str(), labels(&s)), (words, vec!["Look again", "Back"]));
     }
 
     // ---- after an install

@@ -16,14 +16,17 @@ use std::path::{Path, PathBuf};
 /// What can be done with an installer of GOG. As text, it is the line on its tile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Offer {
-    /// It can be installed, together with these DLC. The unusable ones are only named.
-    Ready { setup: Setup, addons: Vec<Setup>, unusable: Vec<Unusable> },
+    /// It can be installed, together with these DLC. The unusable ones are only named. So is what is `coming`: other
+    /// installers that are not ready, and that could be DLC for it.
+    Ready { setup: Setup, addons: Vec<Setup>, unusable: Vec<Unusable>, coming: Vec<String> },
     /// It cannot be used, or not yet.
     No(Refusal),
     /// Another version of its game is in the folder `installed`. Which one is only known if MachineCove installed it.
     Update { setup: Setup, addons: Vec<Setup>, installed: PathBuf, version: Option<String> },
     /// A DLC whose game cannot be installed along with it. The game's name is only known if it is installed.
     AddonAlone { setup: Setup, game: Option<String> },
+    /// A DLC whose game's installer is not ready yet, or could be one that is not.
+    AddonEarly { setup: Setup },
 }
 
 /// A DLC whose installer cannot be used, although it is known which game it belongs to.
@@ -38,6 +41,7 @@ impl Offer {
     pub fn setup(&self) -> Option<&Setup> {
         match self {
             Self::Ready { setup, .. } | Self::Update { setup, .. } | Self::AddonAlone { setup, .. } => Some(setup),
+            Self::AddonEarly { setup } => Some(setup),
             Self::No(_) => None,
         }
     }
@@ -46,7 +50,7 @@ impl Offer {
     pub fn addons(&self) -> &[Setup] {
         match self {
             Self::Ready { addons, .. } | Self::Update { addons, .. } => addons,
-            Self::No(_) | Self::AddonAlone { .. } => &[],
+            Self::No(_) | Self::AddonAlone { .. } | Self::AddonEarly { .. } => &[],
         }
     }
 }
@@ -60,6 +64,9 @@ impl fmt::Display for Offer {
             Self::Update { setup, .. } => write!(f, "Another version of {} is installed", setup.title),
             Self::AddonAlone { game, .. } => {
                 write!(f, "This adds to {}. MachineCove cannot do that yet", game.as_deref().unwrap_or("another game"))
+            }
+            Self::AddonEarly { .. } => {
+                f.write_str("This is DLC. It goes in together with its game, once that game's installer is ready")
             }
         }
     }
@@ -77,7 +84,10 @@ pub struct Aside {
 pub(crate) fn installer(exe: &Path, options: &ScanOptions) -> Option<Found> {
     let own_name = name_in(exe)?;
     let (title, offer, notes) = match read_or_notes(exe, options.settle, &options.installers) {
-        Ok(setup) => (setup.title.clone(), Offer::Ready { setup, addons: Vec::new(), unusable: Vec::new() }, None),
+        Ok(setup) => {
+            let title = setup.title.clone();
+            (title, Offer::Ready { setup, addons: Vec::new(), unusable: Vec::new(), coming: Vec::new() }, None)
+        }
         Err(Refused { why: Refusal::NotGog, .. }) => return None,
         Err(Refused { why, notes }) => (own_name, Offer::No(why), notes),
     };
@@ -99,6 +109,7 @@ pub(crate) fn installer(exe: &Path, options: &ScanOptions) -> Option<Found> {
         gog: notes.map(|notes| *notes).into_iter().collect(),
         by_gog: None,
         installer: Some(offer),
+        arriving: Vec::new(),
         install: None,
     })
 }
@@ -159,13 +170,18 @@ pub(crate) fn relate(results: &mut [ScanResult], noted: &Noted) {
         }
     }
 
+    let unready = unready(results);
+    // Those that say what they are have a place of their own: on the page of their game, or as a game.
+    let unknown: BTreeSet<&(PathBuf, String)> =
+        unready.iter().filter(|(_, notes)| notes.is_none()).map(|(one, _)| one).collect();
     for ScanResult { games: list, asides, .. } in results {
         list.retain_mut(|found| {
             if unusable.iter().any(|(_, one)| one.exe == found.place) {
                 return false;
             }
-            if let Some(Offer::Ready { setup, unusable: own, .. }) = &mut found.installer {
+            if let Some(Offer::Ready { setup, unusable: own, coming, .. }) = &mut found.installer {
                 own.extend(unusable.iter().filter(|(root, _)| *root == setup.id).map(|(_, one)| one.clone()));
+                coming.extend(unknown.iter().map(|(_, title)| title.clone()));
             }
             let Some(Offer::Ready { setup, addons: own, .. } | Offer::Update { setup, addons: own, .. }) =
                 &mut found.installer
@@ -183,11 +199,28 @@ pub(crate) fn relate(results: &mut [ScanResult], noted: &Noted) {
                 asides.push(aside(setup, there.place));
                 return false;
             }
-            let game = root(setup).and_then(|root| installed.name(root));
-            found.installer = Some(Offer::AddonAlone { setup: setup.clone(), game });
+            let could_be_its_game =
+                |notes: &Option<Notes>| notes.as_ref().is_none_or(|notes| Some(&notes.game_id) == root(setup));
+            let is_early = root(setup).is_some_and(|root| !installed.has(root))
+                && unready.iter().any(|(_, notes)| could_be_its_game(notes));
+            let (setup, game) = (setup.clone(), root(setup).and_then(|root| installed.name(root)));
+            found.installer =
+                Some(if is_early { Offer::AddonEarly { setup } } else { Offer::AddonAlone { setup, game } });
             true
         });
     }
+}
+
+/// The installers that are still being copied or lack a part, by file and name, with GOG's notes if they can be read.
+fn unready(results: &[ScanResult]) -> Vec<((PathBuf, String), Option<Notes>)> {
+    let mut all = Vec::new();
+    for found in results.iter().flat_map(|r| &r.games) {
+        all.extend(found.arriving.iter().map(|one| ((one.exe.clone(), one.title.clone()), None)));
+        if let Some(Offer::No(Refusal::Copying | Refusal::PartMissing(_))) = &found.installer {
+            all.push(((found.place.clone(), found.title.text.clone()), found.gog.first().cloned()));
+        }
+    }
+    all
 }
 
 /// A DLC whose installer cannot be used, with the number of its game.
@@ -236,6 +269,10 @@ impl Installed {
         // Without a build on either side, nothing says that they differ.
         let all = all.map(|(notes, place)| There { place, is_same: notes.build.as_deref().map(shown) == setup.build });
         all.max_by_key(|there| there.is_same)
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.0.iter().any(|(notes, _)| notes.game_id == id)
     }
 
     fn name(&self, id: &str) -> Option<String> {

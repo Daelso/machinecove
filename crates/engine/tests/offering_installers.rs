@@ -77,6 +77,12 @@ impl World {
         scan(&[self.root()], &self.options).remove(0)
     }
 
+    /// Waits until nothing here counts as still being copied. With these options, what is put here next does.
+    fn settled(&self) -> ScanOptions {
+        std::thread::sleep(Duration::from_millis(3100));
+        ScanOptions { settle: Duration::from_secs(3), ..ScanOptions::default() }
+    }
+
     #[track_caller]
     fn only(&self) -> Found {
         let mut games = self.scan().games;
@@ -361,6 +367,67 @@ fn a_dlc_alone_says_what_it_belongs_to() {
 }
 
 /// Its notes can be read, so the game it belongs to is known. Everything else about it is not understood.
+/// Names of installers that are not ready and may bring DLC for this game.
+#[track_caller]
+fn coming(games: &[Found]) -> Vec<&str> {
+    let is_game = |found: &&Found| matches!(&found.installer, Some(Offer::Ready { setup, .. }) if setup.id == CAVE);
+    let Some(Offer::Ready { coming, .. }) = games.iter().find(is_game).and_then(|f| f.installer.as_ref()) else {
+        panic!("{games:#?}")
+    };
+    coming.iter().map(String::as_str).collect()
+}
+
+/// DLC cannot be added to a game that is installed, so the user has to know about those that are not ready.
+#[test]
+fn a_ready_game_names_the_installers_that_are_not() {
+    let w = World::new();
+    w.put(&cave(), "", "setup_cave");
+    let settling = w.settled();
+    assert!(coming(&w.scan().games).is_empty());
+    // One is loose, and one is in a folder of its own.
+    w.put(&lake(), "", "setup_lake");
+    let exe = w.put(&bats().in_slices(200), "Extras", "setup_bats");
+    let games = scan(&[w.root()], &settling).remove(0).games;
+    assert_eq!(coming(&games), ["Dark Cave: Bats", "Deep Lake"]);
+    // Folders that overlap show it once.
+    let results = scan(&[w.root(), w.root().join("Extras")], &settling);
+    assert_eq!(coming(&results[0].games), ["Dark Cave: Bats", "Deep Lake"]);
+
+    // Everything is there, but for a part.
+    fs::remove_file(exe.with_file_name("setup_bats-1.bin")).unwrap();
+    assert_eq!(coming(&w.scan().games), ["Dark Cave: Bats"]);
+    // One that will never be ready is nothing to wait for.
+    fs::remove_dir_all(w.root().join("Extras")).unwrap();
+    w.put(&bats().needs_password(), "", "setup_bats");
+    assert!(coming(&w.scan().games).is_empty());
+}
+
+#[test]
+fn a_dlc_waits_for_the_installer_of_its_game() {
+    let words = "This is DLC. It goes in together with its game, once that game's installer is ready";
+    let text = |w: &World, options: &ScanOptions| {
+        let games = scan(&[w.root()], options).remove(0).games;
+        let bats = games.iter().find(|g| g.title.text == "Dark Cave: Bats").unwrap_or_else(|| panic!("{games:#?}"));
+        bats.installer.as_ref().unwrap().to_string()
+    };
+    // The game lacks a part.
+    let w = World::new();
+    w.put(&bats(), "", "setup_bats");
+    let exe = w.put(&cave().in_slices(200), "", "setup_cave");
+    fs::remove_file(exe.with_file_name("setup_cave-1.bin")).unwrap();
+    assert_eq!(text(&w, &w.options), words);
+    // Something is still being copied. It could be the game.
+    fs::remove_file(&exe).unwrap();
+    let alone = "This adds to another game. MachineCove cannot do that yet";
+    assert_eq!(text(&w, &w.options), alone);
+    let options = w.settled();
+    w.put(&lake(), "Lake", "setup_lake");
+    assert_eq!(text(&w, &options), words);
+    // Nothing helps if the game is installed.
+    w.installed("My Cave", "Dark Cave", CAVE, CAVE);
+    assert_eq!(text(&w, &options), "This adds to Dark Cave. MachineCove cannot do that yet");
+}
+
 #[test]
 fn a_dlc_that_cannot_be_read_is_named_by_its_game() {
     let w = World::new();

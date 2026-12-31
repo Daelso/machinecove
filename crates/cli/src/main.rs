@@ -276,6 +276,7 @@ fn print_installer(found: &Found, offer: &Offer, root: &Path, width: usize, expl
     let (label, why) = match offer {
         Offer::Ready { setup, .. } => ("ready to install", version(setup)),
         Offer::No(Refusal::Copying) => ("still copying", String::new()),
+        early @ Offer::AddonEarly { .. } => ("not ready yet", early.to_string()),
         other => ("cannot install", other.to_string()),
     };
     let details = [below(root, &found.place), why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
@@ -293,9 +294,12 @@ fn print_installer(found: &Found, offer: &Offer, root: &Path, width: usize, expl
         let file = below(root, &addon.exe);
         say!("      With the DLC {}  |  {file}  |  {}{}", addon.title, version(addon), build(addon));
     }
-    if let Offer::Ready { unusable, .. } = offer {
+    if let Offer::Ready { unusable, coming, .. } = offer {
         for one in unusable {
             say!("      The DLC {} cannot go in  |  {}  |  {}", one.title, below(root, &one.exe), one.refusal);
+        }
+        for title in coming {
+            say!("      Not ready yet, and may be DLC for it: {title}");
         }
     }
 }

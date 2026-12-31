@@ -70,8 +70,18 @@ pub struct Found {
     pub by_gog: Option<GogStart>,
     /// Set if this is no game, but one of GOG's installers. Then `place` is the installer itself.
     pub installer: Option<Offer>,
+    /// GOG's installers in it that are still being copied.
+    pub arriving: Vec<Arriving>,
     /// Set if the user has something to decide about how this was installed.
     pub install: Option<Unsettled>,
+}
+
+/// An installer from GOG that cannot be read yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arriving {
+    pub exe: PathBuf,
+    /// The name it gives itself.
+    pub title: String,
 }
 
 #[derive(Debug, Clone)]
@@ -303,7 +313,12 @@ impl Listing {
             Verdict::NeedsInstalling => {}
             Verdict::StillCopying(_) => {
                 // It is too early to ask them, but a shortcut to an installer is no shortcut to a game.
-                found.programs.retain(|p| offer::name_in(p).is_none());
+                let arriving = found
+                    .programs
+                    .iter()
+                    .filter_map(|exe| Some(Arriving { exe: exe.clone(), title: offer::name_in(exe)? }));
+                found.arriving = arriving.collect();
+                found.programs.retain(|program| !found.arriving.iter().any(|one| one.exe == *program));
                 return vec![found];
             }
             _ => return vec![found],
@@ -390,6 +405,7 @@ impl Listing {
             gog: self.gog.notes.clone(),
             by_gog,
             installer: None,
+            arriving: Vec::new(),
             install: unclear.and_then(|unclear| unclear.install.clone()),
         }
     }

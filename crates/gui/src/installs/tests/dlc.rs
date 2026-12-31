@@ -15,7 +15,7 @@ impl Bench {
     /// The view with the game and these DLC. Each has its number in the name of its file.
     fn with_dlc(&self, game: &FakeSetup, all: &[FakeSetup]) -> View {
         let addons = all.iter().enumerate().map(|(at, fake)| self.named(&format!("setup_dlc{at}"), fake)).collect();
-        self.offering(Offer::Ready { setup: self.setup(game), addons, unusable: vec![] })
+        self.offering(Offer::Ready { setup: self.setup(game), addons, unusable: vec![], coming: vec![] })
     }
 
     /// The page with the ticks, once everything is looked at.
@@ -332,6 +332,38 @@ fn sizes_and_warnings_follow_the_ticks() {
     bench.tick(&mut view, 0);
     let s = bench.looked(&mut view);
     assert!(order(&s).delete_installers && s.text.contains(warning), "{}", s.text);
+}
+
+/// Once the game is installed, it is too late for them.
+#[test]
+fn installers_that_are_not_ready_are_named_because_they_could_be_dlc() {
+    let bench = Bench::new();
+    let mut view = bench.with_dlc(&cave(), &[dlc("2", "Bats")]);
+    let waits_for = |view: &mut View, all: &[&str]| {
+        let Some(Offer::Ready { coming, .. }) = view.entries[0].offer.as_deref_mut() else { panic!() };
+        *coming = all.iter().map(ToString::to_string).collect();
+        bench.looked(view)
+    };
+    let s = waits_for(&mut view, &[]);
+    assert!(!s.text.contains("Not ready yet") && dlc_row(&s).1 == "All of them go in", "{}", s.text);
+    let s = waits_for(&mut view, &["Dark Cave: Lake"]);
+    let words = "\nNot ready yet: Lake\nIf this is DLC for the game, wait for it. DLC cannot be added later yet.\n";
+    assert!(s.text.contains(words), "{}", s.text);
+    assert_eq!((dlc_row(&s).1, ids(order(&s))), ("All that are ready go in", vec!["1", "2"]));
+    let s = waits_for(&mut view, &["Lake", "Trees", "Fog"]);
+    assert!(
+        s.text.contains("Not ready yet: Lake, Trees and 1 more\nIf one of them is DLC for the game, wait"),
+        "{}",
+        s.text
+    );
+    // One empty line is enough below a warning.
+    let mut view = bench.with_dlc(&cave().dependency("__redist/PhysX/x.exe", b"x"), &[]);
+    let s = waits_for(&mut view, &["Lake"]);
+    assert!(s.text.contains("\n\nNot ready yet: Lake") && !s.text.contains("\n\n\n"), "{}", s.text);
+    // Also without any DLC so far.
+    let mut view = bench.view(&cave());
+    let s = waits_for(&mut view, &["Lake"]);
+    assert!(s.text.contains("Not ready yet: Lake") && order(&s).setups.len() == 1, "{}", s.text);
 }
 
 /// "Delete the installer" was said about the files that were there then.
