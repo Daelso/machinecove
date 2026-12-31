@@ -152,7 +152,8 @@ The commands are in `~/.local/bin/machinecove` if you used the installer. For an
   It also asks GitHub for new versions when you choose to update. It sends nothing else, and has no accounts or
   statistics.
 - Backups contain Steam's own settings, which hold your sign-in, so only your user can read them. Do not share them.
-- Updates from the menu are signed. MachineCove checks the signature and the checksum before it uses one.
+- Updates are signed. MachineCove, or Flatpak, checks the signature before it uses one. The installer comes from GitHub
+  over HTTPS and checks the download's checksum, so the first install relies on GitHub.
 
 ## Without the window
 
