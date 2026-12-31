@@ -339,7 +339,7 @@ fn a_game_is_installed_with_the_dlc_that_are_ticked() {
     desk.choose("Install");
     desk.until_over();
     desk.says("Dark Cave is installed", "Installed with it: Bats, Lake.");
-    desk.says("Dark Cave is installed", "The installer was deleted: ");
+    desk.says("Dark Cave is installed", "All 5 files of the installer were deleted.");
     for (file, contents) in [("level", vec![7; 5000]), ("bats", vec![1; 3000]), ("lake", vec![2; 3000])] {
         assert_eq!(fs::read(world.place().join("data").join(file)).unwrap(), contents);
     }

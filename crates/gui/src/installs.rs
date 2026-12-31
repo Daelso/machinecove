@@ -766,7 +766,10 @@ fn done(finished: &Finished, view: &View) -> Sheet {
     let (left, freed) = (size_in_words(*left), size_in_words(*freed));
     let installer = match (done.deleted.as_slice(), done.kept.as_slice()) {
         ([], []) => format!("The installer is still there and takes {left}."),
-        (deleted, []) => format!("The installer was deleted: {}. That freed {freed}.", names(deleted)),
+        (deleted @ [_] | deleted @ [_, _], []) => {
+            format!("The installer was deleted: {}. That freed {freed}.", names(deleted))
+        }
+        (deleted, []) => format!("All {} files of the installer were deleted. That freed {freed}.", deleted.len()),
         ([], [(_, why), ..]) => {
             format!("The installer was not deleted. {} It takes {left}.", sentence(&readable_text(&shown(why))))
         }
@@ -1349,6 +1352,16 @@ mod tests {
         let (deleted, kept) = (vec![exe.clone()], vec![(exe, "\"setup_game.exe\" was changed".to_string())]);
         let s = ended(&bench, Done { deleted: deleted.clone(), ..done(Some("play.exe")) }, true);
         assert!(s.text.contains("The installer was deleted: setup_game.exe. That freed"), "{}", s.text);
+        // A few names are quickly read. More would only hide what matters.
+        let parts = |n: usize| (1..=n).map(|i| bench.dir.path().join(format!("setup_game-{i}.bin"))).collect();
+        let s = ended(&bench, Done { deleted: parts(2), ..done(Some("play.exe")) }, true);
+        assert!(s.text.contains("deleted: setup_game-1.bin, setup_game-2.bin. That"), "{}", s.text);
+        let freed = size_in_words(bench.setup(&cave()).installer_bytes);
+        for n in [3, 7] {
+            let s = ended(&bench, Done { deleted: parts(n), ..done(Some("play.exe")) }, true);
+            let words = format!("\n\nAll {n} files of the installer were deleted. That freed {freed}.");
+            assert!(s.text.ends_with(&words) && !s.text.contains(".bin"), "{}", s.text);
+        }
         let s = ended(&bench, Done { kept: kept.clone(), ..done(Some("play.exe")) }, true);
         assert!(
             s.text.contains("The installer was not deleted. \"setup_game.exe\" was changed. It takes"),
