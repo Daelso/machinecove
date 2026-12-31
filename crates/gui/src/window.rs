@@ -361,7 +361,7 @@ impl Window {
             }
             Act::Installs(InstallsDo::Pick(installer, pick)) => {
                 // Switches stay on their page. The others have one of their own, which has served.
-                let pages = if matches!(pick, Pick::Delete(_) | Pick::Dlc(..)) { 0 } else { 1 };
+                let pages = if matches!(pick, Pick::Delete(..) | Pick::Dlc(..)) { 0 } else { 1 };
                 self.view.installers.pick(&installer, pick);
                 self.back(pages);
             }

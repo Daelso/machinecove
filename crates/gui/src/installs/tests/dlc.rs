@@ -334,6 +334,52 @@ fn sizes_and_warnings_follow_the_ticks() {
     assert!(order(&s).delete_installers && s.text.contains(warning), "{}", s.text);
 }
 
+/// "Delete the installer" was said about the files that were there then.
+#[test]
+fn a_choice_about_deleting_does_not_reach_a_dlc_that_comes_later() {
+    let bench = Bench::new();
+    let arrives = |view: &mut View, stem: &str, fake: &FakeSetup| {
+        let new = bench.named(stem, fake);
+        let Some(Offer::Ready { addons, .. }) = view.entries[0].offer.as_deref_mut() else { panic!() };
+        addons.push(new);
+    };
+    let deletes = |view: &mut View| {
+        let s = bench.looked(view);
+        assert_eq!(row_of(&s, DELETE).chosen, Some(order(&s).delete_installers));
+        order(&s).delete_installers
+    };
+    for usual in [false, true] {
+        let mut view = bench.with_dlc(&cave(), &[dlc("2", "Bats")]);
+        view.settings.delete_installers = usual;
+        let s = bench.looked(&mut view);
+        choose(&mut view, &s, DELETE);
+        assert_eq!(deletes(&mut view), !usual);
+        // One that stays out changes nothing. If the user ticks it, that is a choice too.
+        arrives(&mut view, "setup_other", &dlc("3", "Lake").build_id("5"));
+        assert_eq!(deletes(&mut view), !usual);
+        bench.tick(&mut view, 1);
+        assert_eq!(deletes(&mut view), !usual);
+        bench.tick(&mut view, 0);
+        assert_eq!(deletes(&mut view), !usual, "less goes in");
+        // One that is ticked by itself.
+        arrives(&mut view, "setup_later", &dlc("4", "Trees"));
+        assert_eq!(deletes(&mut view), usual);
+        let s = bench.looked(&mut view);
+        choose(&mut view, &s, DELETE);
+        assert_eq!(deletes(&mut view), !usual, "now it is about this one too");
+    }
+    // The usual start value has its reasons.
+    let mut view = bench.view(&cave());
+    view.settings.delete_installers = true;
+    for _ in 0..2 {
+        let s = bench.looked(&mut view);
+        choose(&mut view, &s, DELETE);
+    }
+    arrives(&mut view, "setup_physx", &dlc("5", "Fog").dependency("__redist/PhysX/x.exe", b"x"));
+    assert!(!deletes(&mut view));
+    assert!(row_of(&bench.show(&view), DELETE).detail.starts_with("Off: the game may not start."));
+}
+
 #[test]
 fn a_drive_that_is_too_full_for_all_may_have_room_for_less() {
     let bench = Bench::new();

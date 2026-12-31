@@ -93,7 +93,8 @@ pub enum Do {
 pub enum Pick {
     Folder(PathBuf),
     Language(String),
-    Delete(bool),
+    /// Whether these installers are deleted afterwards, each by its files.
+    Delete(bool, Vec<Vec<Stamp>>),
     /// Whether the DLC goes in whose installer consists of these files.
     Dlc(Vec<Stamp>, bool),
 }
@@ -154,7 +155,8 @@ struct Picks {
     installer: Vec<Stamp>,
     folder: Option<PathBuf>,
     language: Option<String>,
-    delete: Option<bool>,
+    /// Whether to delete the installers, and which ones the user was asked about.
+    delete: Option<(bool, Vec<Vec<Stamp>>)>,
     /// The DLC that the user ticked or unticked, each by the files of its installer.
     dlc: Vec<(Vec<Stamp>, bool)>,
 }
@@ -241,7 +243,7 @@ impl InstallsView {
         match pick {
             Pick::Folder(folder) => self.picks.folder = Some(folder),
             Pick::Language(code) => self.picks.language = Some(code),
-            Pick::Delete(on) => self.picks.delete = Some(on),
+            Pick::Delete(on, installers) => self.picks.delete = Some((on, installers)),
             Pick::Dlc(files, on) => {
                 self.picks.dlc.retain(|(known, _)| *known != files);
                 self.picks.dlc.push((files, on));
@@ -348,7 +350,7 @@ fn pick(setup: &Setup, pick: Pick) -> Act {
 
 /// Whether this is the switch for deleting the installer.
 pub fn deletes_installers(row: &Row) -> bool {
-    matches!(row.act, Act::Installs(Do::Pick(_, Pick::Delete(_))))
+    matches!(row.act, Act::Installs(Do::Pick(_, Pick::Delete(..))))
 }
 
 /// The page that a tile opens.
@@ -559,7 +561,11 @@ fn still_needed(choice: &Choice) -> Option<&'static str> {
 
 fn deletes(choice: &Choice, view: &View) -> bool {
     let usual = view.settings.delete_installers && still_needed(choice).is_none();
-    view.installers.picked(choice.game).and_then(|picks| picks.delete).unwrap_or(usual)
+    let Some(picks) = view.installers.picked(choice.game) else { return usual };
+    let Some((on, asked)) = &picks.delete else { return usual };
+    // A DLC that was ticked by itself since then was not meant. One that the user ticked was.
+    let is_meant = |setup: &Setup| asked.contains(&setup.stamp) || picks.dlc(setup) == Some(true);
+    if choice.setups().all(is_meant) { *on } else { usual }
 }
 
 fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
@@ -638,7 +644,7 @@ fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
         Some(why) => format!("Off: {why}. Frees {size}"),
         None => format!("Off. Frees {size}"),
     };
-    let act = pick(setup, Pick::Delete(!on));
+    let act = pick(setup, Pick::Delete(!on, choice.setups().map(|setup| setup.stamp.clone()).collect()));
     rows.push(Row { chosen: Some(on), ..Row::new("Delete the installer afterwards", detail, act) });
     // Always there and always the last one, so that nothing moves when the worker answers, and nobody presses A on
     // something else.
