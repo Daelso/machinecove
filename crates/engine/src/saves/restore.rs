@@ -35,6 +35,8 @@ pub struct Job<'a> {
     pub spot: &'a Spot,
     /// The one among MachineCove's own files, for when the other is not there and waiting is worse.
     pub own_spot: &'a Spot,
+    /// Every place that may hold a backup.
+    pub spots: &'a [Spot],
     /// The folder for journals.
     pub journals: &'a Path,
     /// The places that the user was shown and wants to have restored. A backup may come from anywhere, so what it
@@ -108,7 +110,15 @@ struct Journal {
     folders: Vec<(Root, String)>,
     /// Those of them that did not exist.
     new_folders: Vec<(Root, String)>,
+    /// Where files were that putting back moved out of the way, to look at them once more and delete them.
+    #[serde(default)]
+    gone: Vec<(Root, String)>,
+    /// Backups of saves that turned up unexpectedly.
+    #[serde(default)]
+    found: Vec<PathBuf>,
 }
+
+const CLOSE_IT: &str = "Close the game, and any other game, and open MachineCove again.";
 
 /// Passes every step on as this one, which cannot be cancelled.
 struct Firm<'a>(Step, &'a dyn Watch);
@@ -133,11 +143,57 @@ impl Journal {
         format!("{}/put/{number}", self.work())
     }
 
-    /// The roots in which this restore changes anything.
+    fn gone_name(&self, number: usize) -> String {
+        format!("{}/gone/{number}", self.work())
+    }
+
+    /// The roots in which this restore changes anything, or has to look after a folder.
     fn used(&self) -> BTreeSet<Root> {
         let files = self.out.iter().chain(&self.put).map(|k| k.root);
-        files.chain(self.new_folders.iter().map(|(root, _)| *root)).collect()
+        files.chain(self.new_folders.iter().chain(&self.old_folders).map(|(root, _)| *root)).collect()
     }
+
+    /// The old file with this number, if it was moved aside.
+    fn aside(&self, trees: &Trees, number: usize, kept: &Kept) -> Result<Option<Item>> {
+        moved(trees, kept.root, &kept.path, self.out_name(number))
+    }
+
+    /// Old files that were changed after they were moved aside.
+    fn changed(&self, trees: &Trees, watch: &dyn Watch) -> Result<Vec<Item>> {
+        let mut all = Vec::new();
+        for (number, kept) in self.out.iter().enumerate() {
+            if let Some(item) = self.aside(trees, number, kept)?
+                && !read_item(trees, &item, |_| watch.step(Step::CleaningUp))?.is_same(kept)
+            {
+                all.push(item);
+            }
+        }
+        Ok(all)
+    }
+
+    /// The files that putting back moved out of the way and did not delete yet.
+    fn gone(&self, trees: &Trees) -> Result<Vec<Item>> {
+        let mut all = Vec::new();
+        for (number, (root, path)) in self.gone.iter().enumerate() {
+            all.extend(moved(trees, *root, path, self.gone_name(number))?);
+        }
+        Ok(all)
+    }
+}
+
+/// The file that was moved from this path to another name, if it is there.
+fn moved(trees: &Trees, root: Root, path: &str, name: String) -> Result<Option<Item>> {
+    let tree = tree_of(trees, root)?;
+    let entry = tree.stat(&name).map_err(|e| trouble(tree, &name, &e))?;
+    Ok(entry.map(|e| Item {
+        root,
+        path: path.to_string(),
+        size: e.size,
+        time: e.time,
+        mode: e.mode,
+        device: e.device,
+        elsewhere: Some(name),
+    }))
 }
 
 impl Job<'_> {
@@ -147,7 +203,18 @@ impl Job<'_> {
 
     fn write(&self, journal: &Journal) -> Result<()> {
         let bytes = serde_json::to_vec(journal).map_err(|e| Error::new(e.to_string()))?;
-        files::replace(&self.journal_file(), &bytes)
+        let is_first = !self.journals.exists();
+        files::replace(&self.journal_file(), &bytes)?;
+        // A journal in a folder that is gone after a power cut is no journal.
+        if is_first { files::sync_folder(self.journals).map_err(|e| Error::at(self.journals, e)) } else { Ok(()) }
+    }
+
+    /// Where this backup is now. The card it is on may have another path than before.
+    fn whereabouts(&self, file: &Path) -> Option<PathBuf> {
+        let known = || self.spots.iter().chain([self.spot, self.own_spot]);
+        file.is_file()
+            .then(|| file.to_path_buf())
+            .or_else(|| known().find_map(|s| s.find(self.app_id, file.file_name()?)))
     }
 
     fn read(&self) -> Result<Option<Journal>> {
@@ -168,7 +235,7 @@ impl Job<'_> {
     }
 
     /// Backs up saves that turned up unexpectedly.
-    fn back_up_found(&self, journal: &Journal, trees: &Trees, haul: &Haul, watch: &dyn Watch) -> Result<PathBuf> {
+    fn back_up_found(&self, journal: &Journal, trees: &Trees, haul: &Haul, watch: &dyn Watch) -> Result<Backup> {
         let spot = if self.spot.is_there() { self.spot } else { self.own_spot };
         let order = Order {
             trees,
@@ -181,7 +248,7 @@ impl Job<'_> {
             now: self.now,
             free: self.free,
         };
-        Ok(store::make(spot, &order, watch)?.file)
+        store::make(spot, &order, watch)
     }
 }
 
@@ -223,6 +290,8 @@ pub fn restore(job: &Job, backup: &Path, watch: &dyn Watch) -> Result<Restored> 
         old_folders: haul.folders.clone(),
         folders: landing.folders,
         new_folders: landing.new_folders,
+        gone: Vec::new(),
+        found: Vec::new(),
     };
     watch.step(Step::Unpacking { done: 0, all: details.bytes() })?;
     job.write(&journal)?;
@@ -290,11 +359,22 @@ pub fn settle(job: &Job, watch: &dyn Watch) -> Result<Settled> {
     }
 }
 
+/// Leaves an unfinished restore as it is, because the user wants that. Changes no save, wherever it is by now, and makes
+/// the copy from before the restore one of the user's own, so that it is never dropped.
+pub fn give_up(job: &Job) -> Result<Option<PathBuf>> {
+    // The notes may be what is damaged.
+    let safety = job.read().ok().flatten().and_then(|j| j.safety).and_then(|s| job.whereabouts(&s));
+    let kept =
+        safety.map(|file| store::keep(&Backup { file, sort: Sort::Safety, bytes: 0, details: None })).transpose()?;
+    job.forget()?;
+    Ok(kept.map(|k| k.file))
+}
+
 /// `is_fresh` if both backups were checked just now.
 fn conclude(job: &Job, journal: &Journal, is_fresh: bool, watch: &dyn Watch) -> Result<Settled> {
     let has_moved = matches!(journal.stage, Stage::Swapping | Stage::Done);
     if has_moved && (job.playing)() != Playing::No {
-        return Ok(Settled::Waiting("Close the game, and any other game, and open MachineCove again.".into()));
+        return Ok(Settled::Waiting(CLOSE_IT.into()));
     }
     let mut roots = Roots { proton: None, game: None };
     for root in journal.used() {
@@ -304,8 +384,12 @@ fn conclude(job: &Job, journal: &Journal, is_fresh: bool, watch: &dyn Watch) -> 
         let has_work = |p: &&Path| p.join(journal.work()).is_dir();
         let found = if has_moved { known.find(has_work) } else { known.clone().find(has_work).or(known.next()) };
         let Some(found) = found else {
-            let missing = journal.roots.path(root).or(job.roots.path(root)).unwrap_or(Path::new("")).display();
-            return Ok(Settled::Waiting(format!("{missing} is not there. Is its drive missing?")));
+            let folder = journal.roots.path(root).or(job.roots.path(root)).unwrap_or(Path::new(""));
+            return Ok(Settled::Waiting(if folder.is_dir() {
+                format!("What was moved aside for it is not in {} any more.", folder.display())
+            } else {
+                format!("{} is not there. Is its drive missing?", folder.display())
+            }));
         };
         match root {
             Root::Proton => roots.proton = Some(found.to_path_buf()),
@@ -318,14 +402,8 @@ fn conclude(job: &Job, journal: &Journal, is_fresh: bool, watch: &dyn Watch) -> 
             put_away(job, journal, &trees, &Firm(Step::CleaningUp, watch))?;
             Ok(Settled::Nothing)
         }
-        Stage::Swapping => {
-            let found = put_back(job, journal, &trees, is_fresh, &Firm(Step::PuttingBack, watch))?;
-            Ok(Settled::PutBack { found })
-        }
-        Stage::Done => {
-            let found = clean_up(job, journal, &trees, is_fresh, &Firm(Step::CleaningUp, watch))?;
-            Ok(Settled::Finished { found })
-        }
+        Stage::Swapping => put_back(job, journal, &trees, is_fresh, &Firm(Step::PuttingBack, watch)),
+        Stage::Done => clean_up(job, journal, &trees, is_fresh, &Firm(Step::CleaningUp, watch)),
     }
 }
 
@@ -570,9 +648,85 @@ fn swap(journal: &Journal, trees: &Trees, watch: &dyn Watch) -> Result<()> {
     Ok(())
 }
 
+/// What backups that were read back and checked hold, by size and contents. Only what is in here may be deleted.
+struct Copies<'a> {
+    job: &'a Job<'a>,
+    /// Backups that are read when they are first needed.
+    unread: Vec<PathBuf>,
+    sums: BTreeSet<(u64, String)>,
+}
+
+impl<'a> Copies<'a> {
+    fn new(job: &'a Job, unread: Vec<PathBuf>) -> Self {
+        Self { job, unread, sums: BTreeSet::new() }
+    }
+
+    fn add(&mut self, files: &[Kept]) {
+        self.sums.extend(files.iter().map(|k| (k.size, k.sha256.clone())));
+    }
+
+    fn has(&mut self, kept: &Kept, watch: &dyn Watch) -> bool {
+        let wanted = (kept.size, kept.sha256.clone());
+        while !self.sums.contains(&wanted) {
+            let Some(file) = self.unread.pop() else { return false };
+            // By now it may be damaged, or on a card that is not there. Then it holds nothing.
+            if let Some(details) = self.job.whereabouts(&file).and_then(|f| store::check(&f, watch).ok()) {
+                self.add(&details.files);
+            }
+        }
+        true
+    }
+
+    /// Backs up saves that turned up unexpectedly. The journal remembers it, so that it is not done again each time
+    /// something else goes wrong after it.
+    fn make(&mut self, journal: &mut Journal, trees: &Trees, haul: &Haul, watch: &dyn Watch) -> Result<()> {
+        let made = self.job.back_up_found(journal, trees, haul, watch)?;
+        self.add(made.details.as_ref().map(|d| d.files.as_slice()).unwrap_or_default());
+        journal.found.push(made.file);
+        self.job.write(journal)
+    }
+
+    /// Deletes files that are in a work folder, after backing up those that no backup has yet. A program that had one
+    /// open may have gone on writing to it.
+    fn drop_all(&mut self, journal: &mut Journal, trees: &Trees, items: &[Item], watch: &dyn Watch) -> Result<()> {
+        let mut late = Haul::default();
+        for item in items {
+            let kept = read_item(trees, item, |_| watch.step(Step::CleaningUp))?;
+            if !self.has(&kept, watch) {
+                late.files.push(item.clone());
+            }
+        }
+        if !late.files.is_empty() {
+            self.make(journal, trees, &late, watch)?;
+        }
+        for item in items {
+            watch.step(Step::CleaningUp)?;
+            let tree = tree_of(trees, item.root)?;
+            let failed = |e: io::Error| trouble(tree, item.at(), &e);
+            let now = tree.stat(item.at()).map_err(failed)?;
+            if now.is_none_or(|now| (now.size, now.time) != (item.size, item.time)) {
+                return Err(Error::at(&tree.path().join(item.at()), "this file changed meanwhile, so it was kept"));
+            }
+            tree.remove(item.at()).map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
 /// Undoes a swap that did not come to its end. Every part may have been done before.
-fn put_back(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: &dyn Watch) -> Result<Option<PathBuf>> {
-    let is_aside = |number: usize, kept: &Kept| -> Result<bool> { Ok(aside(journal, trees, number, kept)?.is_some()) };
+fn put_back(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: &dyn Watch) -> Result<Settled> {
+    let mut journal = journal.clone();
+    let mut copies = Copies::new(job, journal.found.clone());
+    if is_fresh {
+        copies.add(&journal.put);
+    } else {
+        copies.unread.push(journal.backup.clone());
+    }
+    // Left when putting back was interrupted itself.
+    let gone = journal.gone(trees)?;
+    copies.drop_all(&mut journal, trees, &gone, watch)?;
+
+    let is_aside = |number: usize, kept: &Kept| -> Result<bool> { Ok(journal.aside(trees, number, kept)?.is_some()) };
     let numbered: BTreeMap<(Root, &str), usize> =
         journal.out.iter().enumerate().map(|(i, k)| ((k.root, k.path.as_str()), i)).collect();
     // An old file that is in place, and not one of the backup that happens to be the same.
@@ -585,50 +739,60 @@ fn put_back(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: 
         journal.put.iter().map(|k| ((k.root, k.path.as_str()), k)).collect();
 
     let haul = trees.collect(&journal.places, watch)?;
-    let present = haul.files.iter().map(|i| read_item(trees, i, |_| watch.step(Step::PuttingBack)));
-    let present = present.collect::<Result<Vec<Kept>>>()?;
-    let (mut found, mut must_go, mut is_known) = (None, Vec::new(), true);
-    for now in &present {
-        if stays(now)? {
-            continue;
+    let mut must_go = Vec::new();
+    let mut is_known = true;
+    for item in &haul.files {
+        let now = read_item(trees, item, |_| watch.step(Step::PuttingBack))?;
+        if !stays(&now)? {
+            is_known &= from_backup.get(&(now.root, now.path.as_str())).is_some_and(|k| k.is_same(&now));
+            must_go.push(now);
         }
-        is_known &= from_backup.get(&(now.root, now.path.as_str())).is_some_and(|k| k.is_same(now));
-        must_go.push(now);
     }
-    // Files of the backup can go because it has them. By now it may be damaged, or on a card that is not there.
-    let is_still_kept = || {
-        is_fresh || must_go.is_empty() || {
-            let has = store::check(&journal.backup, watch).map(|d| d.files).unwrap_or_default();
-            let sums: BTreeSet<(u64, &str)> = has.iter().map(|k| (k.size, k.sha256.as_str())).collect();
-            must_go.iter().all(|k| sums.contains(&(k.size, k.sha256.as_str())))
-        }
-    };
-    if !is_known || !is_still_kept() {
-        // The game ran in between. What it left is worth as much as the old saves.
-        found = Some(job.back_up_found(journal, trees, &haul, watch)?);
+    // If the game ran in between, what it left is worth as much as the old saves. All of it goes into one backup.
+    let was_copied = !journal.found.is_empty();
+    let has_all = (is_known || was_copied) && must_go.iter().all(|now| copies.has(now, watch));
+    if !must_go.is_empty() && !has_all {
+        copies.make(&mut journal, trees, &haul, watch)?;
     }
-    for now in must_go {
+    if !must_go.is_empty() {
         watch.step(Step::PuttingBack)?;
-        let tree = tree_of(trees, now.root)?;
-        tree.remove(&now.path).map_err(|e| trouble(tree, &now.path, &e))?;
+        // Reading all that may have taken long.
+        if (job.playing)() != Playing::No {
+            return Ok(Settled::Waiting(CLOSE_IT.into()));
+        }
+        // Moved first and looked at again after that, because the game could still write to them where they are.
+        journal.gone = must_go.iter().map(|k| (k.root, k.path.clone())).collect();
+        job.write(&journal)?;
+        for (number, (root, path)) in journal.gone.iter().enumerate() {
+            watch.step(Step::PuttingBack)?;
+            let tree = tree_of(trees, *root)?;
+            let folder = format!("{}/gone", journal.work());
+            tree.create_folder(&folder).map_err(|e| trouble(tree, &folder, &e))?;
+            tree.move_new(path, &journal.gone_name(number)).map_err(|e| trouble(tree, path, &e))?;
+        }
+        let gone = journal.gone(trees)?;
+        copies.drop_all(&mut journal, trees, &gone, watch)?;
     }
 
-    // A program that had a file open may have gone on writing to it after it was moved.
-    let late = take_late(job, journal, trees, watch)?;
-    found = found.or(late);
+    let late = journal.changed(trees, watch)?;
+    copies.drop_all(&mut journal, trees, &late, watch)?;
     let mut safety = None;
     for (number, kept) in journal.out.iter().enumerate() {
         let tree = tree_of(trees, kept.root)?;
         let failed = |e: io::Error| trouble(tree, &kept.path, &e);
-        let name = if is_aside(number, kept)? {
+        let name = if journal.aside(trees, number, kept)?.is_some() {
             journal.out_name(number)
         } else if tree.stat(&kept.path).map_err(failed)?.is_some() {
             continue;
         } else {
-            let file = journal.safety.as_deref().ok_or_else(|| Error::new("the safety copy is missing"))?;
-            let zip = match &mut safety {
-                Some(zip) => zip,
-                None => safety.insert(store::open(file)?),
+            let (file, zip) = match &mut safety {
+                Some(safety) => safety,
+                None => {
+                    let file = journal.safety.as_deref().ok_or_else(|| Error::new("the safety copy is missing"))?;
+                    let file = job.whereabouts(file).ok_or_else(|| Error::at(file, "the safety copy is not there"))?;
+                    let zip = store::open(&file)?;
+                    safety.insert((file, zip))
+                }
             };
             let name = format!("{}/put/back-{number}", journal.work());
             if tree.stat(&name).map_err(failed)?.is_some() {
@@ -648,7 +812,7 @@ fn put_back(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: 
     }
     watch.step(Step::PuttingBack)?;
     remove_if_empty(trees, journal.new_folders.iter().chain(&haul.folders), &journal.old_folders);
-    sync(journal, trees)?;
+    sync(&journal, trees)?;
 
     let haul = trees.collect(&journal.places, watch)?;
     let now = haul.files.iter().map(|i| read_item(trees, i, |_| watch.step(Step::PuttingBack)));
@@ -656,72 +820,32 @@ fn put_back(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: 
     if now.len() != journal.out.len() || !now.iter().zip(&journal.out).all(|(a, b)| a.is_same(b)) {
         return Err(Error::new("The saves from before could not all be put back yet."));
     }
-    finish(job, journal, trees, watch)?;
-    Ok(found)
+    finish(job, &journal, trees, watch)?;
+    Ok(Settled::PutBack { found: journal.found.first().cloned() })
 }
 
-/// Removes what was moved aside, after a restore that counts.
-fn clean_up(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: &dyn Watch) -> Result<Option<PathBuf>> {
+/// Removes what was moved aside, after a restore that counts. What the safety copy does not have, because it is
+/// damaged or lost, is backed up again first.
+fn clean_up(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: &dyn Watch) -> Result<Settled> {
     watch.step(Step::CleaningUp)?;
-    if let Some(safety) = &journal.safety {
-        if is_fresh {
-            safety.metadata().map_err(|e| Error::at(safety, in_words(&e)))?;
-        } else if store::check(safety, watch)?.files != journal.out {
-            return Err(Error::at(safety, "this is not the backup that was made before the restore"));
-        }
+    let mut journal = journal.clone();
+    let mut copies = Copies::new(job, journal.found.clone());
+    match &journal.safety {
+        Some(safety) if is_fresh && safety.is_file() => copies.add(&journal.out),
+        safety => copies.unread.extend(safety.clone()),
     }
-    let found = take_late(job, journal, trees, watch)?;
+    let mut aside = Vec::new();
     for (number, kept) in journal.out.iter().enumerate() {
-        if aside(journal, trees, number, kept)?.is_some() {
-            watch.step(Step::CleaningUp)?;
-            let (tree, name) = (tree_of(trees, kept.root)?, journal.out_name(number));
-            tree.remove(&name).map_err(|e| trouble(tree, &name, &e))?;
-        }
+        aside.extend(journal.aside(trees, number, kept)?);
     }
+    copies.drop_all(&mut journal, trees, &aside, watch)?;
     watch.step(Step::CleaningUp)?;
     remove_if_empty(trees, journal.old_folders.iter(), &journal.folders);
-    finish(job, journal, trees, watch)?;
+    finish(job, &journal, trees, watch)?;
     if let Some(safety) = &journal.safety {
-        job.spot.prune(job.app_id, safety);
+        job.spot.prune(job.app_id, &[safety, &journal.backup]);
     }
-    Ok(found)
-}
-
-/// Files that were moved aside and changed after that are backed up and removed.
-fn take_late(job: &Job, journal: &Journal, trees: &Trees, watch: &dyn Watch) -> Result<Option<PathBuf>> {
-    let mut late = Haul::default();
-    for (number, kept) in journal.out.iter().enumerate() {
-        if let Some(item) = aside(journal, trees, number, kept)?
-            && !read_item(trees, &item, |_| watch.step(Step::CleaningUp))?.is_same(kept)
-        {
-            late.files.push(item);
-        }
-    }
-    if late.files.is_empty() {
-        return Ok(None);
-    }
-    let found = job.back_up_found(journal, trees, &late, watch)?;
-    for item in &late.files {
-        watch.step(Step::CleaningUp)?;
-        let tree = tree_of(trees, item.root)?;
-        tree.remove(item.at()).map_err(|e| trouble(tree, item.at(), &e))?;
-    }
-    Ok(Some(found))
-}
-
-/// The file with this number, if it was moved aside.
-fn aside(journal: &Journal, trees: &Trees, number: usize, kept: &Kept) -> Result<Option<Item>> {
-    let (tree, name) = (tree_of(trees, kept.root)?, journal.out_name(number));
-    let entry = tree.stat(&name).map_err(|e| trouble(tree, &name, &e))?;
-    Ok(entry.map(|e| Item {
-        root: kept.root,
-        path: kept.path.clone(),
-        size: e.size,
-        time: e.time,
-        mode: e.mode,
-        device: e.device,
-        elsewhere: Some(name),
-    }))
+    Ok(Settled::Finished { found: journal.found.first().cloned() })
 }
 
 /// All saves are where they belong. From here on, only empty folders and copies are removed.
@@ -747,7 +871,7 @@ fn put_away(job: &Job, journal: &Journal, trees: &Trees, watch: &dyn Watch) -> R
                 tree.remove(&name).map_err(|e| trouble(tree, &name, &e))?;
             }
         }
-        for folder in [put, format!("{work}/out"), work.clone()] {
+        for folder in [put, format!("{work}/out"), format!("{work}/gone"), work.clone()] {
             watch.step(Step::CleaningUp)?;
             match tree.remove_folder(&folder) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(trouble(tree, &folder, &e)),
@@ -756,6 +880,8 @@ fn put_away(job: &Job, journal: &Journal, trees: &Trees, watch: &dyn Watch) -> R
         }
     }
     watch.step(Step::CleaningUp)?;
+    // Without the journal, nobody would remove a work folder that comes back after a power cut.
+    sync(journal, trees)?;
     job.forget()
 }
 

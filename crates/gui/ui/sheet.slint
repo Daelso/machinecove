@@ -92,6 +92,7 @@ export component Sheet inherits Rectangle {
             color: Cove.quiet;
             font-size: 22 * u;
             wrap: word-wrap;
+            min-height: 0px;
             max-height: 420 * u;
             overflow: elide;
         }
@@ -134,7 +135,8 @@ export component Sheet inherits Rectangle {
         }
         list := Rectangle {
             vertical-stretch: 1;
-            min-height: 0px;
+            // However long the message is, the lit row and another one can be seen.
+            min-height: min(root.rows.length, 2) * root.row-height * u;
             clip: true;
             property <length> total: root.rows.length * root.row-height * u;
             property <length> top: max(0px, min((root.at + 0.5) * root.row-height * u - self.height / 2, total - self.height));

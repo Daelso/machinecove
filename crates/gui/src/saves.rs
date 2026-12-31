@@ -18,6 +18,10 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SavesPage {
     Game(String),
+    /// A restore that did not come to its end. The key may be the game's number in Steam, if the game is not known.
+    Unfinished(String),
+    /// A second look before such a restore is left as it is.
+    GiveUp(String),
     /// What to back up.
     Choose(String),
     /// A folder of the game to add. Without one, the two to start from.
@@ -43,7 +47,8 @@ pub enum SavesPage {
 pub enum SavesAsk {
     General,
     Shelf(String),
-    Survey(String),
+    /// Also with places that the user added.
+    Survey(String, Vec<Place>),
     Measure(String, Place),
     Folders(String, Root, String),
     Compare(String, PathBuf),
@@ -56,12 +61,17 @@ pub enum SavesAsk {
         key: String,
         file: PathBuf,
         agreed: Vec<Place>,
+        /// What is there now, as the user was shown it.
+        seen: Comparison,
         here: bool,
     },
     Keep(String, PathBuf),
     Delete(String, PathBuf),
     /// Finish restores that were interrupted.
     Settle,
+    GiveUp(String),
+    /// Put damaged notes aside.
+    NewNotes,
     FetchList,
     DeclineList,
     ForgetList,
@@ -73,7 +83,7 @@ impl SavesAsk {
     /// What the user waits for, in words. `None` for what a page only looks up.
     pub fn busy(&self) -> Option<&'static str> {
         Some(match self {
-            Self::General | Self::Shelf(_) | Self::Survey(_) | Self::Folders(..) | Self::Compare(..) => return None,
+            Self::General | Self::Shelf(_) | Self::Survey(..) | Self::Folders(..) | Self::Compare(..) => return None,
             Self::BackUp { .. } => "Looking at the saves",
             Self::Measure(..) => "Looking at the folder",
             Self::Restore { .. } => "Checking the backup",
@@ -97,11 +107,11 @@ pub enum Do {
 /// What the worker found out.
 #[derive(Debug, Clone)]
 pub enum SavesNews {
-    General(General),
+    General(Result<General, NoGeneral>),
     Shelf(String, Result<Shelf, String>),
     Survey(String, Result<Survey, String>),
     Measured(String, Found),
-    Folders(String, Root, String, Vec<String>),
+    Folders(String, Root, String, Result<Vec<String>, String>),
     Compared(String, PathBuf, Result<Comparison, String>),
     /// Something the user asked for is done, or did not work. With the game it changed something for.
     Done {
@@ -124,10 +134,20 @@ pub struct General {
     pub unfinished: BTreeMap<String, String>,
 }
 
+/// Why nothing can be said about saves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoGeneral {
+    pub why: String,
+    /// It is MachineCove's own notes, and new ones would help.
+    pub has_damaged_notes: bool,
+}
+
 /// What these pages know so far.
 #[derive(Debug, Clone, Default)]
 pub struct SavesView {
-    pub general: Option<General>,
+    general: Option<Result<General, NoGeneral>>,
+    /// It may have changed, so it is looked up again. The old one is shown until then.
+    is_old: bool,
     games: BTreeMap<String, Known>,
     /// Asked for, and not answered yet.
     pending: Vec<SavesAsk>,
@@ -137,7 +157,9 @@ pub struct SavesView {
 struct Known {
     shelf: Option<Result<Shelf, String>>,
     survey: Option<Result<Survey, String>>,
-    folders: BTreeMap<(Root, String), Vec<String>>,
+    /// What the user ticked or unticked, for when the places are looked at again.
+    ticks: BTreeMap<Place, bool>,
+    folders: BTreeMap<(Root, String), Result<Vec<String>, String>>,
     compared: BTreeMap<PathBuf, Result<Comparison, String>>,
 }
 
@@ -157,7 +179,9 @@ impl SavesView {
                 SavesPage::Game(key) | SavesPage::Backups(key) | SavesPage::Delete(key, _) => shelf(key),
                 SavesPage::Choose(key) | SavesPage::Large(key) => {
                     if known(key).is_none_or(|k| k.survey.is_none()) {
-                        all.push(SavesAsk::Survey(key.clone()));
+                        let ticks = known(key).map(|k| k.ticks.clone()).unwrap_or_default();
+                        let added = ticks.into_iter().filter(|(_, on)| *on).map(|(place, _)| place).collect();
+                        all.push(SavesAsk::Survey(key.clone(), added));
                     }
                 }
                 SavesPage::Folder(key, at) => {
@@ -182,10 +206,14 @@ impl SavesView {
             },
             _ => {}
         }
-        if self.general.is_none() && matches!(page, Page::Main | Page::Saves(_)) {
+        if (self.general.is_none() || self.is_old) && matches!(page, Page::Main | Page::Saves(_)) {
             all.push(SavesAsk::General);
         }
-        all.retain(|ask| !self.pending.contains(ask));
+        let is_pending = |ask: &SavesAsk| match ask {
+            SavesAsk::Survey(key, _) => self.pending.iter().any(|p| matches!(p, SavesAsk::Survey(k, _) if k == key)),
+            ask => self.pending.contains(ask),
+        };
+        all.retain(|ask| !is_pending(ask));
         self.pending.extend(all.iter().cloned());
         all
     }
@@ -199,17 +227,23 @@ impl SavesView {
         match news {
             SavesNews::General(general) => {
                 self.answered(&SavesAsk::General);
-                self.general = Some(general);
+                (self.general, self.is_old) = (Some(general), false);
             }
             SavesNews::Shelf(key, shelf) => {
                 self.answered(&SavesAsk::Shelf(key.clone()));
                 self.games.entry(key).or_default().shelf = Some(shelf);
             }
             SavesNews::Survey(key, survey) => {
-                self.answered(&SavesAsk::Survey(key.clone()));
-                self.games.entry(key).or_default().survey = Some(survey);
+                self.pending.retain(|p| !matches!(p, SavesAsk::Survey(k, _) if *k == key));
+                let known = self.games.entry(key).or_default();
+                let mut survey = survey;
+                for found in survey.iter_mut().flat_map(|s| &mut s.found) {
+                    found.ticked = known.ticks.get(&found.place).copied().unwrap_or(found.ticked);
+                }
+                known.survey = Some(survey);
             }
             SavesNews::Measured(key, found) => {
+                self.games.entry(key.clone()).or_default().ticks.insert(found.place.clone(), true);
                 if let Some(survey) = self.survey_mut(&key) {
                     survey.found.retain(|f| f.place != found.place);
                     survey.found.insert(0, found);
@@ -232,14 +266,47 @@ impl SavesView {
         self.games.remove(key);
     }
 
-    pub fn forget_all(&mut self) {
-        self.games.clear();
+    /// The same for all games. What the user ticked stays: it did not work this time, and they may try again.
+    pub fn look_again(&mut self) {
+        for known in self.games.values_mut() {
+            *known = Known { ticks: std::mem::take(&mut known.ticks), ..Known::default() };
+        }
+        self.is_old = true;
+    }
+
+    /// Before a page opens: what it shows may have changed since it was looked up, for example by playing.
+    pub fn refresh(&mut self, page: &Page) {
+        match page {
+            Page::Game(key) => self.forget(key),
+            Page::Saves(page) => {
+                let (SavesPage::Choose(key) | SavesPage::Folder(key, None) | SavesPage::Backup(key, _)) = page else {
+                    self.is_old = true;
+                    return;
+                };
+                let known = self.games.entry(key.clone()).or_default();
+                match page {
+                    SavesPage::Choose(_) => known.survey = None,
+                    SavesPage::Folder(..) => known.folders.clear(),
+                    SavesPage::Backup(_, file) => drop(known.compared.remove(file)),
+                    _ => {}
+                }
+            }
+            Page::Main => {}
+            _ => return,
+        }
+        self.is_old = true;
+    }
+
+    pub fn general(&self) -> Option<&General> {
+        self.general.as_ref()?.as_ref().ok()
     }
 
     pub fn tick(&mut self, key: &str, place: &Place) {
         let found = self.survey_mut(key).and_then(|s| s.found.iter_mut().find(|f| f.place == *place));
         if let Some(found) = found {
             found.ticked = !found.ticked;
+            let on = found.ticked;
+            self.games.entry(key.to_string()).or_default().ticks.insert(place.clone(), on);
         }
     }
 
@@ -272,6 +339,36 @@ fn waiting(title: &str) -> Sheet {
     page(title, "Looking", vec![back("Back")])
 }
 
+/// While nothing is known about saves in general: still looking, or why not.
+fn nothing_known(title: &str, view: &View) -> Sheet {
+    let Some(Err(no)) = &view.saves.general else { return waiting(title) };
+    let mut rows = vec![back("Back")];
+    let mut text = format!("This does not work now. {}", no.why);
+    if no.has_damaged_notes {
+        text += "\n\nMachineCove can start new notes. Your backups stay. It forgets which folders you chose for each \
+                 game, and which drive your backups go to, so choose that drive again.";
+        rows.insert(0, Row::new("Start new notes", "The damaged ones are kept", ask(SavesAsk::NewNotes)));
+    }
+    page(title, text, rows)
+}
+
+/// Where the lamp goes when a page changes under it: it stays with what it was on, not with the number of the row.
+pub fn lamp(old: &Sheet, at: usize, new: &Sheet) -> usize {
+    let act = old.rows.get(at).map(|r| &r.act).filter(|a| !matches!(a, Act::Back | Act::Nothing));
+    let same = act.and_then(|act| new.rows.iter().position(|r| r.act == *act));
+    same.unwrap_or(at).min(new.rows.len().saturating_sub(1))
+}
+
+/// The first few, so that a long list leaves room for the rest of the page.
+fn first_few(all: Vec<String>, most: usize) -> String {
+    let more = all.len().saturating_sub(most);
+    let mut text = all.into_iter().take(most).collect::<Vec<_>>().join(", ");
+    if more > 0 {
+        text += &format!(" and {more} more");
+    }
+    text
+}
+
 /// The row on the page of a game. `None` for games without saves that MachineCove could know.
 pub fn row(entry: &Entry, view: &View) -> Option<Row> {
     entry.game.as_ref()?.app_id?;
@@ -286,20 +383,28 @@ pub fn row(entry: &Entry, view: &View) -> Option<Row> {
 
 /// The rows in the main menu.
 pub fn menu_rows(view: &View) -> Vec<Row> {
-    let general = view.saves.general.as_ref();
-    let spot = general.map_or(String::new(), spot_in_words);
+    let general = view.saves.general();
+    let unknown = || if view.saves.general.is_some() { "Cannot be told now".to_string() } else { String::new() };
+    let spot = general.map_or_else(unknown, spot_in_words);
     let list = match general.map(|g| g.list) {
-        None => String::new(),
+        None => unknown(),
         Some(ListState::There { games, fetched }) => {
             format!("{}, from {}", count(games, "game"), day(fetched, &view.now))
         }
         Some(ListState::Damaged) => "Damaged. Get it again".into(),
         Some(ListState::NeverAsked | ListState::Declined) => "Not there. It helps to find saves".into(),
     };
-    vec![
-        Row::new("Where save backups go", spot, open(SavesPage::Spot)),
-        Row::new("List of save places", list, open(SavesPage::List)),
-    ]
+    // Those of games that have no page of their own.
+    let is_known = |key: &str| view.entries.iter().any(|e| e.key == key && row(e, view).is_some());
+    let lost = general.into_iter().flat_map(|g| &g.unfinished).filter(|(key, _)| !is_known(key));
+    let mut rows: Vec<Row> = lost
+        .map(|(key, title)| {
+            Row::new("A restore is not finished", readable(title), open(SavesPage::Unfinished(key.clone())))
+        })
+        .collect();
+    rows.push(Row::new("Where save backups go", spot, open(SavesPage::Spot)));
+    rows.push(Row::new("List of save places", list, open(SavesPage::List)));
+    rows
 }
 
 fn spot_in_words(general: &General) -> String {
@@ -321,7 +426,7 @@ fn in_short(shelf: &Shelf, now: &Zoned) -> String {
 }
 
 fn is_unfinished(key: &str, view: &View) -> bool {
-    view.saves.general.as_ref().is_some_and(|g| g.unfinished.contains_key(key))
+    view.saves.general().is_some_and(|g| g.unfinished.contains_key(key))
 }
 
 pub fn count(n: usize, what: &str) -> String {
@@ -427,6 +532,20 @@ pub fn sheet(at: &SavesPage, view: &View) -> Option<Sheet> {
     let survey = |key: &str| view.saves.games.get(key).and_then(|k| k.survey.as_ref());
     Some(match at {
         SavesPage::Game(key) => game(find(key)?, shelf(key), view),
+        SavesPage::Unfinished(key) => {
+            let title = view.saves.general()?.unfinished.get(key)?;
+            unfinished(format!("Saves of {}", if title.is_empty() { "a game" } else { title }), key)
+        }
+        SavesPage::GiveUp(key) => {
+            view.saves.general()?.unfinished.get(key)?;
+            page(
+                "Leave it as it is?",
+                "MachineCove then stops trying, and changes nothing. The copy from before the restore becomes one of your \
+                 own backups, so you can restore it afterwards. Saves that were moved aside stay in the game's folders, \
+                 in one named .machinecove-restore- and some letters.\n\nDo this only if finishing keeps failing.",
+                vec![back("Not now"), Row::new("Leave it as it is", "", ask(SavesAsk::GiveUp(key.clone())))],
+            )
+        }
         SavesPage::Choose(key) => choose(find(key)?, survey(key), view),
         SavesPage::Folder(key, at) => folder(find(key)?, at.as_ref(), view),
         SavesPage::Large(key) => large(find(key)?, survey(key)?.as_ref().ok()?),
@@ -450,30 +569,41 @@ pub fn sheet(at: &SavesPage, view: &View) -> Option<Sheet> {
                 vec![back("Keep it"), row],
             )
         }
-        SavesPage::DriveMissing(path, again) => page(
-            "The drive is not there",
-            format!(
-                "Save backups go to {}. Put the drive in and try again, or use this machine's own drive this once.",
-                path.display()
-            ),
-            vec![Row::new("Use this machine's drive this once", "", ask((**again).clone())), back("Not now")],
-        ),
+        SavesPage::DriveMissing(path, again) => {
+            let path = path.display();
+            let (text, label) = if matches!(**again, SavesAsk::Restore { .. }) {
+                (
+                    format!(
+                        "Before it restores, MachineCove copies the present saves to {path}. Put the drive in and try \
+                         again, or keep that copy on this machine's own drive."
+                    ),
+                    "Restore, and keep the copy here",
+                )
+            } else {
+                (
+                    format!(
+                        "Save backups go to {path}. Put the drive in and try again, or use this machine's own drive."
+                    ),
+                    "Back up to this machine",
+                )
+            };
+            page(
+                "The drive is not there",
+                text,
+                vec![Row::new(label, "Only this once", ask((**again).clone())), back("Not now")],
+            )
+        }
         SavesPage::Spot => spot(view),
         SavesPage::SpotFolder(at) => spot_folder(at.as_deref()),
-        SavesPage::List => list(view.saves.general.as_ref(), view),
+        SavesPage::List => list(view),
     })
 }
 
 fn game(entry: &Entry, shelf: Option<&Result<Shelf, String>>, view: &View) -> Sheet {
     let (title, key) = (format!("Saves of {}", entry.title), || entry.key.clone());
-    let Some(general) = &view.saves.general else { return waiting(&title) };
+    let Some(general) = view.saves.general() else { return nothing_known(&title, view) };
     if general.unfinished.contains_key(&entry.key) {
-        return page(
-            title,
-            "A restore was interrupted. The saves from before it are kept, but they may not be in place. Close the game, \
-             put in any drive it needs, and let MachineCove finish this first.",
-            vec![Row::new("Finish it now", "", ask(SavesAsk::Settle)), back("Not now")],
-        );
+        return unfinished(title, &entry.key);
     }
     if general.list == ListState::NeverAsked {
         return offer();
@@ -492,6 +622,19 @@ fn game(entry: &Entry, shelf: Option<&Result<Shelf, String>>, view: &View) -> Sh
     };
     rows.push(back("Back"));
     page(title, text, rows)
+}
+
+fn unfinished(title: String, key: &str) -> Sheet {
+    page(
+        title,
+        "A restore was interrupted. The saves from before it are kept, but they may not be in place. Close the game, put \
+         in any drive it needs, and let MachineCove finish this first.",
+        vec![
+            Row::new("Finish it now", "", ask(SavesAsk::Settle)),
+            Row::new("Leave it as it is", "If it can never be finished", open(SavesPage::GiveUp(key.into()))),
+            back("Not now"),
+        ],
+    )
 }
 
 fn missing(shelf: &Shelf) -> String {
@@ -523,9 +666,9 @@ fn offer() -> Sheet {
     )
 }
 
-fn list(general: Option<&General>, view: &View) -> Sheet {
+fn list(view: &View) -> Sheet {
     let title = "List of save places";
-    let Some(general) = general else { return waiting(title) };
+    let Some(general) = view.saves.general() else { return nothing_known(title, view) };
     let (text, get) = match general.list {
         ListState::There { games, fetched } => {
             (format!("{}, from {}. ", count(games, "game"), day(fetched, &view.now)), "Get the newest one")
@@ -580,26 +723,37 @@ fn choose(entry: &Entry, survey: Option<&Result<Survey, String>>, view: &View) -
                 Doubt::Several => "The list has more than one game with this title",
                 Doubt::NothingThere => "The list knows this game, but nothing is where it says",
             };
-            let next = if survey.found.is_empty() {
+            let next = if survey.found.is_empty() && survey.registry == Registry::Only {
+                ""
+            } else if survey.found.is_empty() {
                 "No likely folder was found. Start the game once and save, or choose a folder yourself."
             } else {
                 "Tick the folders that hold the saves."
             };
-            format!("MachineCove is not sure where the saves are. {why}. {next}")
+            if survey.registry == Registry::Only {
+                next.to_string()
+            } else {
+                format!("MachineCove is not sure where the saves are. {why}. {next}")
+            }
         }
     };
     match survey.registry {
         Registry::Nothing => {}
         Registry::Too => text += "\nA part of the saves is in the Windows registry, which cannot be backed up.",
         Registry::Only => {
-            text += "\nThis game keeps its saves in the Windows registry, which MachineCove cannot back up.";
+            let first = "This game keeps its saves in the Windows registry, which MachineCove cannot back up.";
+            text = format!("{first} {text}").trim().to_string();
         }
     }
-    if survey.skipped > 0 {
-        let links = count(survey.skipped, "link");
-        text += &format!("\n{links} will be left out, and what they lead to is not in the backup.");
-    }
     let ticked = ticked(survey);
+    let links: BTreeSet<&(Root, String)> = ticked.iter().flat_map(|f| &f.skipped).collect();
+    if !links.is_empty() {
+        let names = links.iter().map(|(_, path)| readable(path.rsplit('/').next().unwrap_or(path))).collect();
+        text += &format!(
+            "\nNot in the backup, because MachineCove does not follow links: {}. The real saves may be behind them.",
+            first_few(names, 3)
+        );
+    }
     let mut rows = Vec::new();
     if !ticked.is_empty() {
         let act = if ticked.iter().any(|f| is_unusual(f)) {
@@ -607,7 +761,7 @@ fn choose(entry: &Entry, survey: Option<&Result<Survey, String>>, view: &View) -
         } else {
             back_up(entry, survey)
         };
-        let to = view.saves.general.as_ref().map(spot_in_words).unwrap_or_default();
+        let to = view.saves.general().map(spot_in_words).unwrap_or_default();
         rows.push(Row::new(format!("Back up {}", count(ticked.len(), "place")), format!("To: {to}"), act));
     }
     for found in &survey.found {
@@ -645,10 +799,15 @@ fn folder(entry: &Entry, at: Option<&(Root, String)>, view: &View) -> Sheet {
     let (key, title) = (entry.key.clone(), "Where are the saves?");
     let known = view.saves.games.get(&key);
     let inside = |root: Root, path: &str| known.and_then(|k| k.folders.get(&(root, path.to_string())));
+    let unread = |e: &str| page(title, format!("The folders could not be looked at. {e}"), vec![back("Back")]);
     let go = |root: Root, path: String| open(SavesPage::Folder(key.clone(), Some((root, path))));
     let Some((root, path)) = at else {
         let (Some(proton), Some(own)) = (inside(Root::Proton, ""), inside(Root::Game, "")) else {
             return waiting(title);
+        };
+        let (proton, own) = match (proton, own) {
+            (Ok(proton), Ok(own)) => (proton, own),
+            (Err(e), _) | (_, Err(e)) => return unread(e),
         };
         let mut rows = Vec::new();
         if !proton.is_empty() {
@@ -671,7 +830,11 @@ fn folder(entry: &Entry, at: Option<&(Root, String)>, view: &View) -> Sheet {
         Root::Proton => "Drive C",
         Root::Game => "The game's own folder",
     });
-    let Some(all) = inside(*root, path) else { return waiting(name) };
+    let all = match inside(*root, path) {
+        None => return waiting(name),
+        Some(Err(e)) => return unread(e),
+        Some(Ok(all)) => all,
+    };
     let mut rows = Vec::new();
     // All of drive C would be mostly Windows itself.
     if *root == Root::Game || !path.is_empty() {
@@ -742,12 +905,12 @@ fn backups(entry: &Entry, shelf: Option<&Result<Shelf, String>>, view: &View) ->
 }
 
 fn places_in_words(places: &[Place]) -> String {
-    places.iter().map(|p| place_in_words(p).0).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ")
+    first_few(places.iter().map(|p| place_in_words(p).0).collect::<BTreeSet<_>>().into_iter().collect(), 3)
 }
 
-fn restore(key: &str, backup: &Backup) -> Act {
+fn restore(key: &str, backup: &Backup, seen: &Comparison) -> Act {
     let agreed = backup.details.as_ref().map(|d| d.places.clone()).unwrap_or_default();
-    ask(SavesAsk::Restore { key: key.into(), file: backup.file.clone(), agreed, here: false })
+    ask(SavesAsk::Restore { key: key.into(), file: backup.file.clone(), agreed, seen: seen.clone(), here: false })
 }
 
 fn backup(key: &str, backup: &Backup, view: &View) -> Sheet {
@@ -758,19 +921,23 @@ fn backup(key: &str, backup: &Backup, view: &View) -> Sheet {
         let text = "This backup cannot be read. It is damaged, or a newer version of MachineCove made it.";
         return page(title, text, vec![back("Back"), delete]);
     };
-    let mut text = format!(
-        "In the backup: {}. {}",
-        contents(details.files.len(), details.bytes(), details.newest(), &view.now),
-        places_in_words(&details.places)
-    );
+    let mut text =
+        format!("In the backup: {}.", contents(details.files.len(), details.bytes(), details.newest(), &view.now));
     if details.skipped > 0 {
         text += &format!("\nWithout {} that it could not hold.", count(details.skipped, "link"));
     }
     let mut rows = Vec::new();
     let known = view.saves.games.get(key);
     match known.and_then(|k| k.compared.get(&backup.file)) {
-        None => text += "\n\nLooking at what is there now",
-        Some(Err(e)) => text += &format!("\n\nWhat is there now could not be looked at. {e}"),
+        // The row is there from the start, or it would slide under the lamp when the answer comes.
+        None => {
+            text += "\n\nLooking at what is there now";
+            rows.push(Row::new(RESTORE, "Looking", Act::Nothing));
+        }
+        Some(Err(e)) => {
+            text += &format!("\n\nWhat is there now could not be looked at. {}", readable_text(e));
+            rows.push(Row::new(RESTORE, "Not possible now", Act::Nothing));
+        }
         Some(Ok(now)) => {
             if now.files == 0 {
                 text += "\n\nThere is nothing in these places now, so no copy is made first.";
@@ -794,11 +961,11 @@ fn backup(key: &str, backup: &Backup, view: &View) -> Sheet {
                     &format!("\nAfterwards, the copy from {} is deleted, as the oldest one.", named(old, &view.now));
             }
             let act = if now.unfamiliar.is_empty() {
-                restore(key, backup)
+                restore(key, backup, now)
             } else {
                 open(SavesPage::Strange(key.into(), file()))
             };
-            rows.push(Row::new("Restore this backup", "", act));
+            rows.push(Row::new(RESTORE, "", act));
             for old in going {
                 let act = ask(SavesAsk::Keep(key.into(), old.file.clone()));
                 rows.push(Row::new(
@@ -813,9 +980,18 @@ fn backup(key: &str, backup: &Backup, view: &View) -> Sheet {
         let act = ask(SavesAsk::Keep(key.into(), file()));
         rows.push(Row::new("Keep this one", "It is never deleted by itself then", act));
     }
+    text += &format!("\n\nPlaces: {}", places_in_words(&details.places));
     rows.push(delete);
     rows.push(back("Back"));
     page(title, text, rows)
+}
+
+const RESTORE: &str = "Restore this backup";
+
+/// What went wrong, cut to what a page has room for.
+fn readable_text(e: &str) -> String {
+    let start: String = e.chars().take(200).collect();
+    if start.len() < e.len() { format!("{start}…") } else { start }
 }
 
 /// The places in a backup are its own claim. If nothing here confirms them, the user has to.
@@ -826,7 +1002,7 @@ fn strange(key: &str, backup: &Backup, view: &View) -> Option<Sheet> {
     places.sort_by_key(|p| (p.path.split('/').filter(|n| !n.is_empty()).count(), p.root == Root::Proton));
     let mut lines: Vec<String> = places
         .iter()
-        .take(6)
+        .take(4)
         .map(|p| {
             let (name, inside) = place_in_words(p);
             if inside.is_empty() { name } else { format!("{name}, in {inside}") }
@@ -843,13 +1019,13 @@ fn strange(key: &str, backup: &Backup, view: &View) -> Option<Sheet> {
     Some(page(
         "Did you make this backup?",
         text,
-        vec![back("Do not restore it"), Row::new("Restore it", "", restore(key, backup))],
+        vec![back("Do not restore it"), Row::new("Restore it", "", restore(key, backup, now))],
     ))
 }
 
 fn spot(view: &View) -> Sheet {
     let title = "Where save backups go";
-    let Some(general) = &view.saves.general else { return waiting(title) };
+    let Some(general) = view.saves.general() else { return nothing_known(title, view) };
     let mut rows = vec![Row {
         chosen: Some(general.is_own_spot),
         ..Row::new("This machine's own drive", "", ask(SavesAsk::OwnSpot))
@@ -942,11 +1118,11 @@ mod tests {
 
     fn found(path: &str, ticked: bool) -> Found {
         let newest = Some(at("2026-12-30T08:05:00[UTC]"));
-        Found { place: folder_at(path), files: 3, bytes: 1_400_000, newest, ticked, is_new: false }
+        Found { place: folder_at(path), files: 3, bytes: 1_400_000, newest, ticked, is_new: false, skipped: vec![] }
     }
 
     fn survey(basis: Basis, found: Vec<Found>) -> Survey {
-        Survey { basis, found, registry: Registry::Nothing, skipped: 0 }
+        Survey { basis, found, registry: Registry::Nothing }
     }
 
     /// As they come from the disk, because nothing else can make them up.
@@ -984,7 +1160,7 @@ mod tests {
 
     fn view() -> View {
         let mut view = View { entries: vec![entry()], now: now(), ..View::default() };
-        view.saves.hear(SavesNews::General(general()));
+        view.saves.hear(SavesNews::General(Ok(general())));
         view.saves.hear(SavesNews::Shelf(key(), Ok(shelf())));
         view
     }
@@ -1099,13 +1275,13 @@ mod tests {
     #[test]
     fn the_list_is_only_fetched_after_a_yes() {
         let mut v = view();
-        v.saves.hear(SavesNews::General(General { list: ListState::NeverAsked, ..general() }));
+        v.saves.hear(SavesNews::General(Ok(General { list: ListState::NeverAsked, ..general() })));
         let offer = show(SavesPage::Game(key()), &v);
         assert_eq!(asks(&offer), [&SavesAsk::FetchList, &SavesAsk::DeclineList]);
         for words in ["raw.githubusercontent.com", "Ludusavi", "PCGamingWiki", "2.5 MB", "No game titles are sent"] {
             assert!(offer.text.contains(words), "{words}");
         }
-        v.saves.hear(SavesNews::General(General { list: ListState::Declined, ..general() }));
+        v.saves.hear(SavesNews::General(Ok(General { list: ListState::Declined, ..general() })));
         assert_eq!(labels(&show(SavesPage::Game(key()), &v)), ["Back up now", "Restore a backup", "Back"]);
         // Looking something up never means a download.
         for page in [Page::Main, Page::Game(key()), Page::Saves(SavesPage::Choose(key())), Page::Saves(SavesPage::List)]
@@ -1148,11 +1324,16 @@ mod tests {
     #[test]
     fn what_cannot_be_backed_up_is_said() {
         let mut one = survey(Basis::Listed("Ox".into()), vec![found("a", true)]);
-        (one.registry, one.skipped) = (Registry::Too, 2);
+        one.registry = Registry::Too;
+        let link = |name: &str| (Root::Proton, format!("users/steamuser/Documents/Ox/{name}"));
+        one.found[0].skipped = vec![link("Saves"), link("more")];
+        one.found.push(Found { skipped: vec![link("unticked")], ..found("b", false) });
         let s = show(SavesPage::Choose(key()), &surveyed(one.clone()));
-        assert!(s.text.contains("Windows registry") && s.text.contains("2 links"), "{}", s.text);
+        assert!(s.text.contains("Windows registry") && s.text.contains("links: Saves, more. The"), "{}", s.text);
         (one.registry, one.found) = (Registry::Only, vec![]);
-        assert!(show(SavesPage::Choose(key()), &surveyed(one)).text.contains("cannot back up"));
+        one.basis = Basis::Unsure(Doubt::NothingThere);
+        let s = show(SavesPage::Choose(key()), &surveyed(one));
+        assert!(s.text.contains("cannot back up") && !s.text.contains("Start the game"), "{}", s.text);
     }
 
     #[test]
@@ -1207,13 +1388,16 @@ mod tests {
     #[test]
     fn an_unfinished_restore_comes_first_and_only_for_its_game() {
         let mut v = view();
-        v.saves.hear(SavesNews::General(General { unfinished: [(key(), "Ox".into())].into(), ..general() }));
+        v.saves.hear(SavesNews::General(Ok(General { unfinished: [(key(), "Ox".into())].into(), ..general() })));
         let s = show(SavesPage::Game(key()), &v);
-        assert_eq!((labels(&s), asks(&s)), (vec!["Finish it now", "Not now"], vec![&SavesAsk::Settle]));
-        v.saves.hear(SavesNews::General(General {
+        assert_eq!(
+            (labels(&s), asks(&s)),
+            (vec!["Finish it now", "Leave it as it is", "Not now"], vec![&SavesAsk::Settle])
+        );
+        v.saves.hear(SavesNews::General(Ok(General {
             unfinished: [("/games/Elk".into(), "Elk".into())].into(),
             ..general()
-        }));
+        })));
         assert_eq!(labels(&show(SavesPage::Game(key()), &v))[0], "Back up now");
     }
 
@@ -1255,15 +1439,118 @@ mod tests {
         let v = compared(|c| c.unfamiliar = many);
         let s = show(SavesPage::Strange(key(), "/b/own".into()), &v);
         let (warning, list) = (s.text.find("harmful").unwrap(), s.text.find("The complete game folder").unwrap());
-        assert!(warning < list && s.text.contains("and 4 more"), "{}", s.text);
+        assert!(warning < list && s.text.contains("and 6 more"), "{}", s.text);
+    }
+
+    #[test]
+    fn a_failed_look_is_said_and_tried_again() {
+        let why = |has_damaged_notes| NoGeneral { why: "Steam was not found.".into(), has_damaged_notes };
+        let mut v = view();
+        v.saves.hear(SavesNews::General(Err(why(false))));
+        for page in [SavesPage::Game(key()), SavesPage::Spot, SavesPage::List] {
+            let s = show(page, &v);
+            assert!(s.text.contains("Steam was not found") && labels(&s) == ["Back"], "{}", s.text);
+        }
+        assert!(menu_rows(&v).iter().all(|r| r.detail == "Cannot be told now"));
+        let page = Page::Saves(SavesPage::Spot);
+        assert!(v.saves.wants(&page).is_empty(), "not over and over");
+        v.saves.refresh(&page);
+        assert_eq!(v.saves.wants(&page), [SavesAsk::General]);
+        v.saves.hear(SavesNews::General(Err(why(true))));
+        assert_eq!(asks(&show(SavesPage::Game(key()), &v)), [&SavesAsk::NewNotes]);
+    }
+
+    #[test]
+    fn a_page_that_opens_shows_what_is_there_now() {
+        let mut v = compared(|_| {});
+        let page = Page::Saves(SavesPage::Backup(key(), "/b/own".into()));
+        assert!(v.saves.wants(&page).is_empty());
+        v.saves.refresh(&page);
+        assert_eq!(v.saves.wants(&page), [SavesAsk::Compare(key(), "/b/own".into()), SavesAsk::General]);
+        // What the restore is asked for is what was shown.
+        let s = show(SavesPage::Backup(key(), "/b/own".into()), &compared(|_| {}));
+        assert!(matches!(asks(&s)[0], SavesAsk::Restore { seen, .. } if *seen == comparison()));
+    }
+
+    #[test]
+    fn what_was_ticked_survives_a_failure() {
+        let (a, b, mine) = (found("a", true), found("b", true), chosen_folder(Root::Game, "Mine"));
+        let mut v = surveyed(survey(Basis::Remembered, vec![a.clone(), b.clone()]));
+        v.saves.tick(KEY, &a.place);
+        v.saves.hear(SavesNews::Measured(key(), Found { place: mine.clone(), ..found("", true) }));
+        v.saves.look_again();
+        let asked = v.saves.wants(&Page::Saves(SavesPage::Choose(key())));
+        assert!(asked.contains(&SavesAsk::Survey(key(), vec![mine.clone()])), "{asked:?}");
+        let again = vec![Found { place: mine.clone(), ..found("", true) }, a, b.clone()];
+        v.saves.hear(SavesNews::Survey(key(), Ok(survey(Basis::Remembered, again))));
+        let s = show(SavesPage::Choose(key()), &v);
+        let SavesAsk::BackUp { places, .. } = asks(&s)[0] else { panic!() };
+        assert_eq!(*places, [mine, b.place]);
+    }
+
+    #[test]
+    fn the_lamp_stays_on_what_it_was_on() {
+        // "Keep this one" must not become "Restore this backup" when the comparison arrives.
+        let page = || SavesPage::Backup(key(), "/b/safety".into());
+        let before = show(page(), &view());
+        let mut v = view();
+        v.saves.hear(SavesNews::Compared(
+            key(),
+            "/b/safety".into(),
+            Ok(Comparison { surplus: vec!["/b/own".into()], ..comparison() }),
+        ));
+        let after = show(page(), &v);
+        assert_eq!((before.rows[0].label.as_str(), &before.rows[0].act), ("Restore this backup", &Act::Nothing));
+        assert_eq!((before.rows[1].label.as_str(), after.rows[2].label.as_str()), ("Keep this one", "Keep this one"));
+        assert_eq!((lamp(&before, 0, &after), lamp(&before, 1, &after)), (0, 2));
+        // The way back is at the end of most pages, but nobody chose it while a page was still empty.
+        let empty = waiting("Backup");
+        assert_eq!(lamp(&empty, 0, &after), 0);
+        assert_eq!(lamp(&after, after.rows.len() - 1, &empty), 0);
+    }
+
+    #[test]
+    fn a_long_list_of_places_comes_after_what_matters() {
+        let mut v = compared(|c| (c.is_newer, c.surplus) = (true, vec!["/b/safety".into()]));
+        let mut all = shelf();
+        let many = (0..18).map(|i| folder_at(&format!("users/steamuser/Documents/A long name of a studio/{i}")));
+        all.all[0].details.as_mut().unwrap().places = many.collect();
+        v.saves.hear(SavesNews::Shelf(key(), Ok(all)));
+        let text = show(SavesPage::Backup(key(), "/b/own".into()), &v).text;
+        let at = |words: &str| text.find(words).unwrap_or_else(|| panic!("{words}: {text}"));
+        assert!(at("newer than") < at("Places:") && at("is deleted") < at("Places:"));
+        assert!(text.ends_with("and 15 more"), "{text}");
+    }
+
+    #[test]
+    fn a_restore_can_be_left_as_it_is_even_if_the_game_is_gone() {
+        let mut v = view();
+        let open_ones = [("99".to_string(), "Elk".to_string())].into();
+        v.saves.hear(SavesNews::General(Ok(General { unfinished: open_ones, ..general() })));
+        let row = menu_rows(&v).remove(0);
+        assert_eq!((row.detail.as_str(), &row.act), ("Elk", &open(SavesPage::Unfinished("99".into()))));
+        let s = show(SavesPage::Unfinished("99".into()), &v);
+        assert_eq!(s.rows[1].act, open(SavesPage::GiveUp("99".into())));
+        let s = show(SavesPage::GiveUp("99".into()), &v);
+        assert_eq!((&s.rows[0].act, asks(&s)), (&Act::Back, vec![&SavesAsk::GiveUp("99".into())]));
+        v.saves.hear(SavesNews::General(Ok(general())));
+        assert_eq!(sheet(&SavesPage::Unfinished("99".into()), &v), None, "it closes when it is over");
+    }
+
+    #[test]
+    fn a_missing_drive_means_something_else_for_a_restore() {
+        let s = show(SavesPage::Backup(key(), "/b/own".into()), &compared(|_| {}));
+        let again = asks(&s)[0].clone();
+        let s = show(SavesPage::DriveMissing("/card".into(), Box::new(again)), &view());
+        assert!(s.text.contains("copies the present saves") && s.rows[0].label.starts_with("Restore"), "{}", s.text);
     }
 
     #[test]
     fn a_folder_can_be_chosen_by_walking_there() {
         let mut v = surveyed(survey(Basis::Unsure(Doubt::NoList), vec![]));
         let empty = String::new;
-        v.saves.hear(SavesNews::Folders(key(), Root::Proton, empty(), vec!["users".into()]));
-        v.saves.hear(SavesNews::Folders(key(), Root::Game, empty(), vec!["Saves".into()]));
+        v.saves.hear(SavesNews::Folders(key(), Root::Proton, empty(), Ok(vec!["users".into()])));
+        v.saves.hear(SavesNews::Folders(key(), Root::Game, empty(), Ok(vec!["Saves".into()])));
         let s = show(SavesPage::Folder(key(), None), &v);
         assert_eq!(s.rows.len(), 4);
         let s = show(SavesPage::Folder(key(), Some((Root::Proton, empty()))), &v);
