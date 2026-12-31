@@ -4,6 +4,7 @@
 use crate::menu::{Act, Page, Row, Sheet};
 use crate::session::{Entry, View};
 use jiff::{ToSpan, Zoned};
+use machinecove_core::names::shown;
 use machinecove_core::saves::{Kind, Place, Root};
 use machinecove_engine::saves::store::{Backup, Sort, size_in_words};
 use machinecove_engine::saves::{
@@ -289,7 +290,9 @@ pub fn menu_rows(view: &View) -> Vec<Row> {
     let spot = general.map_or(String::new(), spot_in_words);
     let list = match general.map(|g| g.list) {
         None => String::new(),
-        Some(ListState::There { games, fetched }) => format!("{games} games, from {}", day(fetched, &view.now)),
+        Some(ListState::There { games, fetched }) => {
+            format!("{}, from {}", count(games, "game"), day(fetched, &view.now))
+        }
         Some(ListState::Damaged) => "Damaged. Get it again".into(),
         Some(ListState::NeverAsked | ListState::Declined) => "Not there. It helps to find saves".into(),
     };
@@ -356,6 +359,18 @@ pub fn moment(time: SystemTime, now: &Zoned) -> String {
 
 /// The name of a place, and the folder it is in, in the user's words.
 pub fn place_in_words(place: &Place) -> (String, String) {
+    let (name, inside) = name_and_folder(place);
+    (readable(&name), readable(&inside))
+}
+
+/// A name from the disk or from a backup, which may hold anything, so that it cannot pass for text of ours.
+fn readable(name: &str) -> String {
+    let name = shown(name);
+    let start: String = name.chars().take(60).collect();
+    if start.len() < name.len() { format!("{start}…") } else { name }
+}
+
+fn name_and_folder(place: &Place) -> (String, String) {
     const USER: &str = "users/steamuser/";
     let start = match place.root {
         Root::Game => "the game's own folder",
@@ -369,7 +384,8 @@ pub fn place_in_words(place: &Place) -> (String, String) {
     }
     let path = place.path.strip_prefix(USER).unwrap_or(&place.path);
     if place.kind == Kind::Loose {
-        return (format!("Loose files in {}", path.rsplit('/').next().unwrap_or(path)), path.to_string());
+        let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+        return (format!("Loose files in {name}"), above.to_string());
     }
     // "Studio/Game" says more than "Game", unless the folder above is one that all programs share.
     let shared = ["Roaming", "Local", "LocalLow", "Documents", "My Games", "Saved Games", "ProgramData", "Public"];
@@ -512,7 +528,7 @@ fn list(general: Option<&General>, view: &View) -> Sheet {
     let Some(general) = general else { return waiting(title) };
     let (text, get) = match general.list {
         ListState::There { games, fetched } => {
-            (format!("{games} games, from {}. ", day(fetched, &view.now)), "Get the newest one")
+            (format!("{}, from {}. ", count(games, "game"), day(fetched, &view.now)), "Get the newest one")
         }
         ListState::Damaged => ("The list cannot be read. ".into(), "Get it again"),
         ListState::NeverAsked | ListState::Declined => (String::new(), "Get the list"),
@@ -668,12 +684,12 @@ fn folder(entry: &Entry, at: Option<&(Root, String)>, view: &View) -> Sheet {
     }
     rows.extend(all.iter().map(|name| {
         let path = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
-        Row::new(name, "", go(*root, path))
+        Row::new(readable(name), "", go(*root, path))
     }));
     if rows.is_empty() {
         rows.push(back("Back"));
     }
-    page(name, path.as_str(), rows)
+    page(readable(name), shown(path), rows)
 }
 
 fn kind(sort: Sort) -> &'static str {
@@ -703,7 +719,7 @@ fn backups(entry: &Entry, shelf: Option<&Result<Shelf, String>>, view: &View) ->
     };
     let total = shelf.all.iter().map(|b| b.bytes).fold(0, u64::saturating_add);
     let text = format!(
-        "{} in all. The 5 newest copies from before a restore are kept, and your own stay until you delete them.{}",
+        "They take {} on the drive. The 5 newest copies from before a restore are kept, and your own stay until you delete them.{}",
         size_in_words(total),
         missing(shelf)
     );
@@ -805,23 +821,23 @@ fn backup(key: &str, backup: &Backup, view: &View) -> Sheet {
 /// The places in a backup are its own claim. If nothing here confirms them, the user has to.
 fn strange(key: &str, backup: &Backup, view: &View) -> Option<Sheet> {
     let now = view.saves.games.get(key)?.compared.get(&backup.file)?.as_ref().ok()?;
-    let mut lines: Vec<String> = now
-        .unfamiliar
+    // The widest ones first, because a page has room for a few only.
+    let mut places: Vec<&Place> = now.unfamiliar.iter().collect();
+    places.sort_by_key(|p| (p.path.split('/').filter(|n| !n.is_empty()).count(), p.root == Root::Proton));
+    let mut lines: Vec<String> = places
         .iter()
+        .take(6)
         .map(|p| {
             let (name, inside) = place_in_words(p);
             if inside.is_empty() { name } else { format!("{name}, in {inside}") }
         })
         .collect();
-    let more = lines.len().saturating_sub(6);
-    lines.truncate(6);
-    if more > 0 {
-        lines.push(format!("and {more} more"));
+    if places.len() > lines.len() {
+        lines.push(format!("and {} more", places.len() - lines.len()));
     }
     let text = format!(
-        "It replaces files in places that you have not chosen here before:\n{}\n\nThat is normal after setting up this \
-         machine anew. But a backup from somebody else could hold harmful programs, so go on only if you made this one \
-         yourself.",
+        "A backup from somebody else could hold harmful programs. Go on only if you made this one yourself.\n\nIt replaces \
+         files in places that you have not chosen here before, which is normal after setting up this machine anew:\n{}",
         lines.join("\n")
     );
     Some(page(
@@ -1027,10 +1043,7 @@ mod tests {
             words(Root::Proton, "users/steamuser/Documents/My Games/Ox", Kind::Folder),
             pair("Ox", "Documents/My Games")
         );
-        assert_eq!(
-            words(Root::Proton, "users/steamuser/Documents", Kind::Loose),
-            pair("Loose files in Documents", "Documents")
-        );
+        assert_eq!(words(Root::Proton, "users/steamuser/Documents", Kind::Loose), pair("Loose files in Documents", ""));
         assert_eq!(words(Root::Game, "Saves/*.sav", Kind::Pattern), pair("Saves/*.sav", "the game's own folder"));
         assert_eq!(words(Root::Game, "", Kind::Folder).0, "The complete game folder");
         assert_eq!(
@@ -1229,6 +1242,20 @@ mod tests {
         let backup = |file: &str| Page::Saves(SavesPage::Backup(key(), file.into()));
         assert_eq!(saves.wants(&backup("/b/own")), [SavesAsk::Compare(key(), "/b/own".into()), SavesAsk::General]);
         assert!(saves.wants(&backup("/b/broken")).is_empty(), "there is nothing to compare");
+    }
+
+    #[test]
+    fn a_name_cannot_pass_for_something_else() {
+        let odd = folder_at("users/steamuser/Documents/Ox\n\nThis backup is yours.\u{202e}x");
+        let (name, _) = place_in_words(&odd);
+        assert!(!name.contains(['\n', '\u{202e}']), "{name:?}");
+        assert!(place_in_words(&folder_at(&"x".repeat(300))).0.chars().count() < 80);
+        let mut many: Vec<Place> = (0..9).map(|i| folder_at(&format!("users/steamuser/Documents/Ox/{i}"))).collect();
+        many.push(chosen_folder(Root::Game, ""));
+        let v = compared(|c| c.unfamiliar = many);
+        let s = show(SavesPage::Strange(key(), "/b/own".into()), &v);
+        let (warning, list) = (s.text.find("harmful").unwrap(), s.text.find("The complete game folder").unwrap());
+        assert!(warning < list && s.text.contains("and 4 more"), "{}", s.text);
     }
 
     #[test]

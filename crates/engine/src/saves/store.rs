@@ -324,6 +324,9 @@ pub fn free_space(path: &Path) -> Result<u64> {
 /// "1.4 GB", with the units that drives are sold in.
 pub fn size_in_words(bytes: u64) -> String {
     let mut size = bytes as f64;
+    if bytes == 1 {
+        return "1 byte".into();
+    }
     for unit in ["bytes", "KB", "MB", "GB"] {
         if size < 999.5 {
             return if size < 9.95 && unit != "bytes" {
