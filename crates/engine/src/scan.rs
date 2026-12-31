@@ -2,6 +2,7 @@
 
 use crate::files::is_recent;
 use crate::gog::{Gog, is_notes};
+use crate::installs::WORK_FOLDER;
 use crate::installs::read::Memory;
 use crate::library::GogStart;
 use crate::offer::{Aside, Offer};
@@ -23,9 +24,6 @@ const MAX_PROGRAMS: usize = 200;
 /// Engines are recognised by files near the program, so deeper names are not worth keeping.
 const MARKER_DEPTH: usize = 3;
 const MAX_MARKERS: usize = 5_000;
-
-/// What the names of unfinished installs begin with. They are no games, wherever they lie.
-pub const WORK_FOLDER: &str = ".machinecove-install-";
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -229,6 +227,7 @@ impl Listing {
                     return out;
                 }
                 let (Ok(kind), path) = (entry.file_type(), entry.path()) else { continue };
+                // An unfinished install is no game, wherever it lies.
                 if name_of(&path).starts_with(WORK_FOLDER) {
                     continue;
                 }

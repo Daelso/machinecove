@@ -2,11 +2,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use machinecove_core::detect::Verdict;
+use machinecove_engine::installs::WORK_FOLDER;
 use machinecove_engine::installs::read::{Refusal, Setup};
 use machinecove_engine::library::Library;
 use machinecove_engine::offer::Offer;
 use machinecove_engine::plan::{Change, Choice, Options, Plan, Status, TakeOver, plan};
-use machinecove_engine::scan::{Found, ScanOptions, ScanResult, WORK_FOLDER, scan};
+use machinecove_engine::scan::{Found, ScanOptions, ScanResult, scan};
 use machinecove_engine::steam::Steam;
 use machinecove_testkit::setup::FakeSetup;
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, ForeignShortcut, RECENT_USER, gog_notes, write};
