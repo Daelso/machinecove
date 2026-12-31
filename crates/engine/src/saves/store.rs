@@ -160,15 +160,11 @@ impl Spot {
     pub fn choose(folder: &Path) -> Result<Self> {
         let failed = |e: io::Error| Error::at(folder, format!("backups cannot be kept there: {}", in_words(&e)));
         let folder = folder.canonicalize().map_err(failed)?;
-        let path = if marker_in(&folder).is_some() { folder } else { folder.join(FOLDER) };
-        let id = match marker_in(&path) {
+        let path = if marker_in(&folder).map_err(failed)?.is_some() { folder.clone() } else { folder.join(FOLDER) };
+        private_folder(&path).map_err(failed)?;
+        let id = match marker_in(&path).map_err(failed)? {
             Some(id) => id,
-            None => {
-                let id = random_id().map_err(failed)?;
-                private_folder(&path).map_err(failed)?;
-                crate::files::replace(&path.join(MARKER), id.as_bytes())?;
-                id
-            }
+            None => mark(&path).map_err(failed)?,
         };
         Ok(Self { path, marker: Some(id) })
     }
@@ -191,7 +187,7 @@ impl Spot {
     }
 
     pub fn is_there(&self) -> bool {
-        self.marker.is_none() || marker_in(&self.path) == self.marker
+        self.marker.is_none() || marker_in(&self.path).ok().flatten() == self.marker
     }
 
     /// The same drive, which may have another path by now. `media` is where drives appear, either directly or in a
@@ -251,8 +247,8 @@ impl Spot {
             .flatten()
             .flatten()
             .filter(|e| e.file_name().to_str().is_some_and(|n| n.split(' ').next() == Some(&id)))
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())
-            .filter(|p| p.is_dir())
             .collect();
         all.sort();
         all.into_iter().next()
@@ -270,9 +266,33 @@ fn age_key(file: &Path) -> (String, u32) {
     (name.chars().take(17).collect(), number)
 }
 
-fn marker_in(folder: &Path) -> Option<String> {
-    let id = fs::read_to_string(folder.join(MARKER)).ok()?;
-    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+/// The card may come from somebody else, so the marker is only believed if it is an ordinary file that looks right.
+fn marker_in(folder: &Path) -> io::Result<Option<String>> {
+    let found = match Tree::open(folder).and_then(|t| Ok((t.stat(MARKER)?, t))) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    let (Some(_), tree) = found else { return Ok(None) };
+    let mut id = String::new();
+    tree.read(MARKER)?.take(100).read_to_string(&mut id)?;
+    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Some(id));
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidData, format!("the file {MARKER} is not one of MachineCove's")))
+}
+
+fn mark(folder: &Path) -> io::Result<String> {
+    let (tree, id, new) = (Tree::open(folder)?, random_id()?, format!("{MARKER}.new"));
+    // Left when this was interrupted.
+    if tree.stat(&new)?.is_some() {
+        tree.remove(&new)?;
+    }
+    let mut file = tree.create(&new, 0o600)?;
+    file.write_all(id.as_bytes())?;
+    file.sync_all()?;
+    tree.move_new(&new, MARKER)?;
+    tree.sync()?;
+    Ok(id)
 }
 
 pub(super) fn random_id() -> io::Result<String> {
@@ -285,8 +305,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Makes a folder if there is none. What is in it must not end up elsewhere, so a link will not do.
 fn private_folder(path: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    if path.symlink_metadata()?.is_dir() {
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{} is a link", path.display())))
 }
 
 /// How much can still be written to the drive this is on.
@@ -509,7 +534,9 @@ fn describe(file: &Path) -> Result<Details> {
 
 /// Whether every path stays where it belongs, and all files can be there at the same time.
 fn is_sound(details: &Details) -> bool {
-    let is_place = |p: &Place| p.path.is_empty() || is_safe_path(&p.path);
+    // Saves are never in Windows' own folder, but a backup made to do harm would like to write there.
+    let is_harmless = |p: &Place| p.root == Root::Game || !p.may_hold("windows");
+    let is_place = |p: &Place| (p.path.is_empty() || is_safe_path(&p.path)) && is_harmless(p);
     let belongs = |root: Root, test: &dyn Fn(&Place) -> bool| details.places.iter().any(|p| p.root == root && test(p));
     let files: BTreeSet<(Root, &str)> = details.files.iter().map(|f| (f.root, f.path.as_str())).collect();
     let folders: BTreeSet<(Root, &str)> = details.folders.iter().map(|(r, f)| (*r, f.as_str())).collect();
