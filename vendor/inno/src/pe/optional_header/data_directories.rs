@@ -9,6 +9,9 @@ use super::DataDirectory;
 pub struct DataDirectories(Vec<DataDirectory>);
 
 impl DataDirectories {
+    /// MachineCove: how many Windows knows.
+    const MOST: usize = 16;
+
     #[inline]
     const fn new() -> Self {
         Self(Vec::new())
@@ -26,6 +29,14 @@ impl DataDirectories {
     where
         R: io::Read,
     {
+        // MachineCove: a limit. The number comes from the file, and could ask for 32 GB.
+        if len > Self::MOST {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the program has too many tables",
+            ));
+        }
+
         // Initialise zeroed data directories
         let mut data_directories = Self::new_zeroed(len);
 

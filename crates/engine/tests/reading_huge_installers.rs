@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use machinecove_engine::installs::read::{Memory, read};
-use machinecove_testkit::setup::{FakeEntry, FakeSetup};
+use machinecove_testkit::setup::{Built, FakeEntry, FakeSetup};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -29,7 +29,7 @@ fn child() {
 }
 
 /// Reads it in a process of its own. Returns the megabytes that took, and what came out.
-fn reading(setup: &FakeSetup) -> (u64, String) {
+fn reading(setup: &Built) -> (u64, String) {
     let folder = tempfile::tempdir().unwrap();
     let exe = setup.write(folder.path(), "setup").unwrap();
     let this = std::env::current_exe().unwrap();
@@ -42,6 +42,11 @@ fn reading(setup: &FakeSetup) -> (u64, String) {
 
 #[track_caller]
 fn check(setup: &FakeSetup, expected: &str) {
+    check_built(&setup.build(), expected);
+}
+
+#[track_caller]
+fn check_built(setup: &Built, expected: &str) {
     let (megabytes, result) = reading(setup);
     println!("{megabytes} MB: {result}");
     assert!(result.contains(expected), "{result}");
@@ -77,4 +82,17 @@ fn notes_behind_much_else() {
     let start = game().in_one_chunk().chunks_in_lzma2(GIGABYTE).entry(zeros);
     let files = (0..90_000).map(|_| FakeEntry::new("{tmp}/a", b""));
     check(&files.fold(start, FakeSetup::entry), "read true");
+}
+
+/// The outer part of the `.exe` says how many tables it has. Windows knows 16.
+#[test]
+fn a_program_with_impossibly_many_tables() {
+    let mut setup = game().build();
+    let number = |at: usize| u32::from_le_bytes(setup.exe[at..at + 4].try_into().unwrap()) as usize;
+    let optional = number(0x3c) + 24;
+    let count = optional + if setup.exe[optional..optional + 2] == [0x0b, 0x02] { 108 } else { 92 };
+    assert_eq!(number(count), 16);
+    // Enough to be noticed here, and not enough to be a danger. The largest number would take 32 GB.
+    setup.exe[count..count + 4].copy_from_slice(&40_000_000_u32.to_le_bytes());
+    check_built(&setup, "not from GOG");
 }

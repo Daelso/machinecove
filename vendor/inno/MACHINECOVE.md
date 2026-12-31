@@ -16,5 +16,6 @@ It is a copy because MachineCove needs what no release has yet. Every change in 
    times its size once it is read. `Inno::memory` says how much was counted.
 7. A text in a header has at most 4 MB, and keeps no spare room after decoding (`string.rs`).
 8. The compiled code of the installer is passed over instead of kept (`header/mod.rs`).
+9. An `.exe` that says it has more than 16 tables is an error (`pe/optional_header/data_directories.rs`). Memory was taken for as many as it said.
 
 When a release has all of this, the copy can go.
