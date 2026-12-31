@@ -3140,6 +3140,7 @@ dependencies = [
  "machinecove-testkit",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

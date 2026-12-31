@@ -7,17 +7,23 @@
 //! Every text comes from an untrusted file. What is not understood is an error or `None`, never a guess: a wrong guess
 //! would leave out files of a game without a word.
 
+mod arguments;
 mod calls;
 mod conditions;
 mod kinds;
 mod languages;
 mod names;
+mod notes;
+mod windows;
 
+pub use arguments::arguments_for_steam;
 pub use calls::{Part, Size, part, size};
 pub use conditions::{Bits, Choices, Condition, SetupComponent, SetupTask, SetupType, Wants, When, condition};
 pub use kinds::{Entry, Kind, folder, kind};
 pub use languages::Language;
 pub use names::{GameFile, Layout, arrange, folder_name, safe_path};
+pub use notes::{Notes, Task, notes, script_needs_more};
+pub use windows::{WindowsPart, program_run, windows_part};
 
 /// Longer texts are cut before they are shown.
 const LONGEST_SHOWN: usize = 120;

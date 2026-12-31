@@ -3,7 +3,7 @@
 //! What stands before `%command%` is for the game's surroundings, what follows goes to the game itself. Without
 //! `%command%`, everything goes to the game. The line is the only truth: a switch is on if its words are in it.
 
-const COMMAND: &str = "%command%";
+pub(crate) const COMMAND: &str = "%command%";
 /// Longer than anybody types, and short enough for Steam.
 const LONGEST: usize = 2000;
 

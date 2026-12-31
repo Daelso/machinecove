@@ -20,7 +20,7 @@ pub enum Kind {
     Game(String),
     /// The next part of the file before it, whatever kind that is.
     NextPart,
-    /// Something Windows needs, whole or as the first of its parts.
+    /// Something Windows needs, whole or as the first of its parts. [`super::windows_part`] tells how much it matters.
     WindowsPart(String),
     /// Only for the installer, or for GOG's own program.
     Own,
@@ -30,7 +30,8 @@ pub enum Kind {
 
 /// Pictures for GOG Galaxy. Every DLC brings another one under the same name.
 const FOR_GALAXY: &str = "webcache.zip";
-const FOR_WINDOWS: &str = "__redist";
+/// Where GOG puts what Windows needs.
+pub(super) const FOR_WINDOWS: &str = "__redist";
 
 /// An error if a file of the game might be lost, or would lie outside the game's folder.
 pub fn kind(entry: &Entry) -> Result<Kind> {

@@ -2,9 +2,11 @@
 
 use machinecove_core::gog::Bits::{B32, B64};
 use machinecove_core::gog::{
-    Bits, Choices, Entry, GameFile, Kind, Language, SetupComponent, SetupTask, SetupType, Wants, When, arrange,
-    condition, folder, folder_name, kind, part, safe_path, size,
+    Bits, Choices, Entry, GameFile, Kind, Language, Notes, SetupComponent, SetupTask, SetupType, Wants, When,
+    WindowsPart, arguments_for_steam, arrange, condition, folder, folder_name, kind, notes, part, program_run,
+    safe_path, script_needs_more, size, windows_part,
 };
+use machinecove_core::launch::{Stand, Switch, tidied};
 use proptest::prelude::*;
 
 const MD5: &str = "5538b1f0a0c7d1b5c2f7a1a0e4b8c9d1";
@@ -485,6 +487,231 @@ fn the_number_of_folders_has_a_limit() {
     assert!(arrange(vec![], &(0..200).map(deep).collect::<Vec<_>>()).is_err());
 }
 
+/// Notes with this list of tasks, and more fields that nobody reads.
+fn game_with(tasks: &str) -> Option<Notes> {
+    notes(
+        format!(
+            r#"{{ "languages": ["en-US"], "version": 1, "name": "Pretend Game", "language": "English", "gameId": "1000000001",
+            "rootGameId": "1000000001", "buildId": "55555", "playTasks": {tasks} }}"#
+        )
+        .as_bytes(),
+    )
+}
+
+/// The program, start folder and arguments of the only task, which is the primary one.
+fn main_of(fields: &str) -> Option<(String, Option<String>, String)> {
+    let game = game_with(&format!(r#"[{{ "isPrimary": true, "category": "game", {fields} }}]"#)).unwrap();
+    game.main.map(|task| (task.path, task.start, task.arguments))
+}
+
+#[test]
+fn the_notes_of_a_game_are_read() {
+    let tasks = r#"[ { "isPrimary": false, "type": "FileTask", "path": "config.exe" }, { "type": "URLTask", "link": "http://x" },
+        { "category": "game", "isPrimary": true, "languages": ["en-US"], "name": "x", "path": "bin/play.exe", "type": "FileTask", "url": "" } ]"#;
+    let game = game_with(tasks).unwrap();
+    assert_eq!(
+        (game.name.as_str(), game.game_id.as_str(), game.root_id.as_str()),
+        ("Pretend Game", "1000000001", "1000000001")
+    );
+    assert_eq!(game.build.as_deref(), Some("55555"));
+    let main = game.main.clone().unwrap();
+    assert_eq!((main.path.as_str(), main.start, main.arguments.as_str()), ("bin/play.exe", None, ""));
+    assert!(!game.is_addon());
+}
+
+#[test]
+fn the_notes_of_a_dlc_are_read() {
+    let text = r#"{ "name": "Pretend Game\u00ae: More   ", "gameId": "1000000002", "rootGameId": "1000000001", "playTasks": [] }"#;
+    let dlc = notes(text.as_bytes()).unwrap();
+    assert_eq!((dlc.name.as_str(), dlc.build.clone(), dlc.main.clone()), ("Pretend Game: More", None, None));
+    assert!(dlc.is_addon());
+    // Some programs put a mark in front of such a file.
+    assert_eq!(notes(format!("\u{feff}{text}").as_bytes()), Some(dlc));
+}
+
+#[test]
+fn a_task_has_a_start_folder_and_arguments() {
+    let dosbox = r#""type": "FileTask", "path": "DOSBOX\\DOSBox.exe", "workingDir": "DOSBOX", "arguments": " -conf \"..\\a.conf\" ""#;
+    assert_eq!(
+        main_of(dosbox),
+        Some(("DOSBOX/DOSBox.exe".into(), Some("DOSBOX".into()), r#"-conf "..\a.conf""#.into()))
+    );
+    for (start, want) in [
+        (r"a\\b/", Some("a/b")),
+        // The game's folder itself.
+        (".", Some("")),
+        ("", None),
+        ("..", None),
+        ("/", None),
+        (r"C:\\x", None),
+    ] {
+        let fields = format!(r#""type": "FileTask", "path": "a.EXE", "workingDir": "{start}""#);
+        assert_eq!(main_of(&fields), Some(("a.EXE".into(), want.map(String::from), String::new())), "{start}");
+    }
+}
+
+#[test]
+fn a_task_that_is_no_program_of_the_game_does_not_count() {
+    for fields in [
+        r#""type": "URLTask", "link": "http://x""#,
+        r#""type": "URLTask", "path": "play.exe""#,
+        r#""type": "FileTask""#,
+        r#""type": "FileTask", "path": null"#,
+        r#""type": "FileTask", "path": "manual.pdf""#,
+        r#""type": "FileTask", "path": "../play.exe""#,
+        r#""type": "FileTask", "path": "C:\\play.exe""#,
+        r#""type": "FileTask", "path": "/play.exe""#,
+        r#""path": "play.exe""#,
+    ] {
+        assert_eq!(main_of(fields), None, "{fields}");
+    }
+    assert_eq!(game_with(r#"[{ "type": "FileTask", "path": "play.exe" }]"#).unwrap().main, None);
+    assert_eq!(game_with("[]").unwrap().main, None);
+}
+
+#[test]
+fn damaged_notes_are_no_notes() {
+    let good = r#"{"name":"x","gameId":"1","rootGameId":"1","buildId":"2","playTasks":[]}"#;
+    assert!(notes(good.as_bytes()).is_some());
+    for cut in 0..good.len() {
+        assert_eq!(notes(&good.as_bytes()[..cut]), None, "cut at {cut}");
+    }
+    for (from, to) in [
+        (r#""gameId":"1""#, r#""gameId":1"#),
+        (r#""gameId":"1""#, r#""gameId":"../1""#),
+        (r#""gameId":"1""#, r#""gameId":"""#),
+        (r#""rootGameId":"1","#, ""),
+        (r#""rootGameId":"1""#, r#""rootGameId":"x""#),
+        (r#""name":"x""#, r#""name":5"#),
+        ("[]", r#"[{"path":5}]"#),
+        ("[]", "{}"),
+        ("x", "\0"),
+    ] {
+        assert_eq!(notes(good.replacen(from, to, 1).as_bytes()), None, "{to}");
+    }
+    let nested = "[".repeat(1_000_000);
+    assert_eq!(notes(nested.as_bytes()), None);
+    assert_eq!(notes(good.replace("[]", &nested).as_bytes()), None);
+    assert_eq!(notes(b"\xff\xfe{\0}\0"), None);
+    assert_eq!(notes(&[good.as_bytes(), &vec![b' '; 2 << 20]].concat()), None, "too large");
+    // A name that is missing or strange does not make the rest wrong.
+    let name = |text: &str| notes(good.replace(r#""name":"x","#, text).as_bytes()).unwrap().name;
+    assert_eq!(name(""), "");
+    assert_eq!(name(r#""name":" \u202eA™  \u001b[1m B© ","#), "A [1m B");
+    assert_eq!(name(&format!(r#""name":"{}","#, "é".repeat(9999))).chars().count(), 200);
+}
+
+#[test]
+fn a_script_needs_more_unless_it_only_names_the_saves() {
+    let script = |actions: &str| script_needs_more(format!(r#"{{"productId":"1","actions":[{actions}]}}"#).as_bytes());
+    let action =
+        |name: &str| format!(r#"{{"name":"x","languages":["*"],"install":{{"action":"{name}","arguments":{{}}}}}}"#);
+    assert!(!script(""));
+    assert!(!script(&action("savePath")));
+    assert!(!script(&[action("savePath"), action("savePath")].join(",")));
+    for name in ["setRegistry", "delRegistry", "Execute", "supportData", "installSDB", "somethingNew", ""] {
+        assert!(script(&[action("savePath"), action(name)].join(",")), "{name}");
+    }
+    assert!(script(r#"{"name":"x"}"#));
+    for damaged in ["", "{}", "[]", r#"{"actions":[}"#, r#"{"actions":{}}"#, &"[".repeat(1_000_000)] {
+        assert!(script_needs_more(damaged.as_bytes()));
+    }
+}
+
+#[test]
+fn proton_brings_some_parts_of_windows() {
+    let missing = |name: &str| WindowsPart::Missing(name.into());
+    for (path, want) in [
+        ("MSVC2026/VC_redist.x86.exe", WindowsPart::Proton("Visual C++")),
+        ("MSVC2026_x64/VC_redist.x64.exe", WindowsPart::Proton("Visual C++")),
+        (r"msvc2010\vcredist_x86.exe", WindowsPart::Proton("Visual C++")),
+        ("DirectX/DXSETUP.exe", WindowsPart::Proton("DirectX")),
+        ("ISI/scriptinterpreter.exe", WindowsPart::Own),
+        ("dotNet4/dotNetFx40_Full_x86_x64.exe", missing(".NET")),
+        ("PhysX/PhysX.msi", missing("PhysX")),
+        ("OpenAL/oalinst.exe", missing("OpenAL")),
+        ("XNA4/xnafx40_redist.msi", missing("XNA")),
+        ("MSVCevil/x.exe", missing("MSVCevil")),
+        ("DirectX2/x.exe", missing("DirectX2")),
+        ("New\u{202e}Thing/x.exe", missing(r"New\u{202e}Thing")),
+        ("x.exe", missing("x.exe")),
+        ("", missing("")),
+    ] {
+        assert_eq!(windows_part(path), want, "{path}");
+    }
+}
+
+#[test]
+fn a_program_the_installer_would_run_is_judged_by_its_place() {
+    for (program, want) in [
+        ("{app}/__redist/MSVC2026/VC_redist.x86.exe", WindowsPart::Proton("Visual C++")),
+        (r"{app}\__redist\ISI\scriptinterpreter.exe", WindowsPart::Own),
+        (r"{app}\__redist\PhysX\PhysX.msi", WindowsPart::Missing("PhysX".into())),
+        (r"{app}\__redist\MSVC2026\..\..\x.exe", WindowsPart::Missing("x.exe".into())),
+        (r"{app}\MSVC2026\x.exe", WindowsPart::Missing("x.exe".into())),
+        (r"{tmp}\DirectX\DXSETUP.exe", WindowsPart::Missing("DXSETUP.exe".into())),
+        ("setup.exe", WindowsPart::Missing("setup.exe".into())),
+    ] {
+        assert_eq!(program_run(program), want, "{program}");
+    }
+}
+
+#[test]
+fn arguments_are_quoted_for_a_shell() {
+    for (windows, want) in [
+        ("", ""),
+        ("  ", ""),
+        ("-dx11 -w=1920", "-dx11 -w=1920"),
+        (r#"-conf "..\dosbox x.conf" -c exit"#, r"-conf '..\dosbox x.conf' -c exit"),
+        (r"a\b\\c", r"'a\b\\c'"),
+        (r#"\"a\\" b\\\"c"#, r#"'"a\ b\"c'"#),
+        (r#""" x"#, "'' x"),
+        (r#"pre"fix and"post"#, "'prefix andpost'"),
+        ("it's $HOME `x` ;rm *", r"'it'\''s' '$HOME' '`x`' ';rm' '*'"),
+        ("\"not closed", "'not closed'"),
+        ("a\tb", "a b"),
+    ] {
+        assert_eq!(arguments_for_steam(windows).as_deref(), Some(want), "{windows}");
+    }
+    let refused = [
+        "a\nb",
+        "a\u{1b}b",
+        "a\u{202e}b",
+        "\"a\tb\"",
+        // The space of another alphabet, which Steam's line does not keep.
+        "a\u{a0}b",
+        // Steam puts the game in its place, whatever quotes are around it.
+        "%command%",
+        "x%command%y",
+        // Programs do not agree on what two quotes mean here.
+        r#""a""b""#,
+        r#"""""#,
+    ];
+    for text in refused {
+        assert_eq!(arguments_for_steam(text), None, "{text:?}");
+    }
+    assert_eq!(arguments_for_steam(&"x".repeat(2001)), None, "Steam's line would be cut");
+    let line = arguments_for_steam(r#"-conf "it's x.conf""#).unwrap();
+    assert_eq!(Switch::Window.stand(&line), Some(Stand::Off), "the menu's switches understand it");
+}
+
+/// One argument as programs write it for Windows.
+fn for_windows(word: &str) -> String {
+    let (mut text, mut backslashes) = ("\"".to_string(), 0);
+    for c in word.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                text.push_str(&"\\".repeat(backslashes + 1));
+                backslashes = 0;
+            }
+            _ => backslashes = 0,
+        }
+        text.push(c);
+    }
+    text + &"\\".repeat(backslashes) + "\""
+}
+
 proptest! {
     #[test]
     fn an_accepted_path_stays_below_its_folder(raw in r#"([a-c.:/\\ ]|\.\.|CON|é|\PC|.){0,12}"#) {
@@ -517,5 +744,23 @@ proptest! {
     fn a_name_in_a_call_comes_back_as_it_was(path in r"([a-z',() \\/]|.){1,30}") {
         let call = format!("before_install('{MD5}', '{}', 7)", path.replace('\'', "''"));
         prop_assert_eq!(part(&call).map(|p| p.path), Some(path));
+    }
+
+    #[test]
+    fn a_shell_gives_back_the_same_words(words in prop::collection::vec(r#"([a-z]|[\\"' $`*?~#;&|<>(){}!=%-]|é|\PC){0,8}"#, 1..5)) {
+        let windows: Vec<String> = words.iter().map(|word| for_windows(word)).collect();
+        // Characters that nobody can see are refused, and tested above.
+        let Some(line) = arguments_for_steam(&windows.join(" ")) else {
+            prop_assert!(words.iter().any(|word| tidied(&format!("x{word}x")) != format!("x{word}x")), "{:?}", words);
+            return Ok(());
+        };
+        let shell = std::process::Command::new("sh").arg("-c").arg(format!(r"printf '%s\n' {line}")).output().unwrap();
+        prop_assert_eq!(String::from_utf8(shell.stdout).unwrap(), words.join("\n") + "\n", "{}", line);
+    }
+
+    #[test]
+    fn no_bytes_make_the_notes_panic(bytes in prop::collection::vec(any::<u8>(), 0..200), text in ".{0,100}") {
+        let _ = (notes(&bytes), script_needs_more(&bytes), notes(text.as_bytes()));
+        let _ = (windows_part(&text), program_run(&text), arguments_for_steam(&text));
     }
 }
