@@ -256,7 +256,10 @@ pub fn place_from_list(raw: &str) -> Option<Place> {
         })?,
     };
     let is_clear = own.get(shared).is_some_and(|first| Part::read(first).says_something());
-    is_clear.then_some(Place { root, path, kind: Kind::Pattern })
+    let place = Place { root, path, kind: Kind::Pattern };
+    // `App*` means a shared folder as well, only not in so many words.
+    let is_shared = root == Root::Proton && SHARED.iter().any(|s| place.covers(s));
+    (is_clear && !is_shared).then_some(place)
 }
 
 /// One game of the list.
