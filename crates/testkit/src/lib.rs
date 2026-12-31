@@ -473,3 +473,41 @@ impl FakeSteam {
         self.root.join("config/config.vdf")
     }
 }
+
+/// The Proton data of one game, as it is before the game has written anything.
+pub struct FakePrefix {
+    /// Drive C.
+    pub drive: PathBuf,
+}
+
+impl FakePrefix {
+    pub fn create(steam: &Path, app_id: u32) -> io::Result<Self> {
+        let drive = steam.join(format!("steamapps/compatdata/{app_id}/pfx/drive_c"));
+        for folder in [
+            "Program Files (x86)/Steam",
+            "ProgramData/Microsoft/Windows",
+            "users/Public/Documents",
+            "users/steamuser/AppData/Local/Microsoft/Windows",
+            "users/steamuser/AppData/Local/Temp",
+            "users/steamuser/AppData/LocalLow",
+            "users/steamuser/AppData/Roaming/Microsoft/Windows",
+            "users/steamuser/Documents",
+            "users/steamuser/Saved Games",
+            "windows/system32",
+        ] {
+            fs::create_dir_all(drive.join(folder))?;
+        }
+        write(drive.join("users/steamuser/AppData/Local/Temp/left.tmp"), "x")?;
+        write(drive.join("users/steamuser/AppData/Roaming/Microsoft/Windows/themes.ini"), "x")?;
+        write(drive.join("windows/system32/kernel32.dll"), "x")?;
+        // Old names that Wine keeps as links to the new ones.
+        std::os::unix::fs::symlink("Documents", drive.join("users/steamuser/My Documents"))?;
+        std::os::unix::fs::symlink("AppData/Roaming", drive.join("users/steamuser/Application Data"))?;
+        Ok(Self { drive })
+    }
+
+    /// Writes a file below the folder of the Windows user.
+    pub fn save(&self, path: &str, contents: &str) -> io::Result<()> {
+        write(self.drive.join("users/steamuser").join(path), contents)
+    }
+}

@@ -11,11 +11,14 @@ publish.workspace = true
 ab_glyph.workspace = true
 base64.workspace = true
 image.workspace = true
+jiff.workspace = true
 machinecove-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 minisign-verify.workspace = true
 sha2.workspace = true
+rustix.workspace = true
+zip.workspace = true
 tungstenite.workspace = true
 ureq.workspace = true
 

@@ -60,7 +60,12 @@ impl Steam {
     }
 
     pub fn has_prefix(&self, app_id: u32) -> bool {
-        self.root.join("steamapps/compatdata").join(app_id.to_string()).is_dir()
+        self.proton_data(app_id).is_dir()
+    }
+
+    /// Where Proton keeps everything of one game, saves included.
+    pub fn proton_data(&self, app_id: u32) -> PathBuf {
+        self.root.join("steamapps/compatdata").join(app_id.to_string())
     }
 
     /// The accounts that have used this Steam, most recent first.
