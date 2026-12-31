@@ -548,15 +548,25 @@ fn describe(file: &Path) -> Result<Details> {
         return Err(Error::at(file, "made by a newer version of MachineCove"));
     }
     let details: Details = serde_json::from_slice(&text).map_err(|_| damaged(file))?;
-    if details.places.len() <= MOST_PLACES { Ok(details) } else { Err(damaged(file)) }
+    let are_places = details.places.len() <= MOST_PLACES && details.places.iter().all(is_place);
+    if are_places { Ok(details) } else { Err(damaged(file)) }
 }
 
-/// Whether every path stays where it belongs, and all files can be there at the same time. This takes a while for a
+/// Not too long, and without MachineCove's own work folders.
+fn is_plain(path: &str) -> bool {
+    path.len() <= LONGEST_PATH && !path.split('/').any(|n| n.starts_with(WORK_FOLDER))
+}
+
+/// Whether an honest backup could have this place. The window looks into places before all of a backup is checked.
+fn is_place(p: &Place) -> bool {
+    // Saves are never in Windows' own folder, but a backup made to do harm would like to write there.
+    let is_harmless = || p.root == Root::Game || !p.may_hold("windows");
+    is_plain(&p.path) && (p.path.is_empty() || is_safe_path(&p.path)) && is_harmless()
+}
+
+/// Whether every path stays in the places of the backup, and all files can be there at the same time. This takes a while for a
 /// very large backup, or for one that was made to take long.
 fn is_sound(details: &Details, watch: &dyn Watch) -> Result<bool> {
-    // Saves are never in Windows' own folder, but a backup made to do harm would like to write there.
-    let is_harmless = |p: &Place| p.root == Root::Game || !p.may_hold("windows");
-    let is_place = |p: &Place| (p.path.is_empty() || is_safe_path(&p.path)) && is_harmless(p);
     let belongs = |root: Root, test: &dyn Fn(&Place) -> bool| details.places.iter().any(|p| p.root == root && test(p));
     let files: BTreeSet<(Root, &str)> = details.files.iter().map(|f| (f.root, f.path.as_str())).collect();
     let folders: BTreeSet<(Root, &str)> = details.folders.iter().map(|(r, f)| (*r, f.as_str())).collect();
@@ -564,9 +574,7 @@ fn is_sound(details: &Details, watch: &dyn Watch) -> Result<bool> {
         let mut above = path.match_indices('/').filter_map(|(i, _)| path.get(..i));
         above.any(|a| files.contains(&(*root, a)))
     };
-    let paths = files.iter().chain(&folders).map(|(_, p)| *p).chain(details.places.iter().map(|p| p.path.as_str()));
-    let is_fine = paths.clone().all(|p| p.len() <= LONGEST_PATH && !p.split('/').any(|n| n.starts_with(WORK_FOLDER)))
-        && details.places.iter().all(is_place)
+    let is_fine = files.iter().chain(&folders).all(|(_, path)| is_plain(path))
         && files.len() == details.files.len()
         && folders.len() == details.folders.len()
         && files.is_disjoint(&folders)

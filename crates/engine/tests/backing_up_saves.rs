@@ -407,3 +407,25 @@ fn time_does_not_go_wrong_before_1970() {
     assert_eq!(w.make(Sort::Own).details.unwrap().files[1].time(), old);
     assert!(SystemTime::now() > old);
 }
+
+#[test]
+fn a_backup_with_impossible_places_is_not_even_described() {
+    use serde_json::json;
+    // The pages use the places of a backup before all of it is checked.
+    let w = world();
+    let good = w.make(Sort::Own);
+    let bad = w.dir.path().join("bad.zip");
+    let long = "*".repeat(5000);
+    for (root, path, kind) in [
+        ("game", "../..", "folder"),
+        ("game", long.as_str(), "pattern"),
+        ("proton", "", "folder"),
+        ("proton", "windows", "folder"),
+    ] {
+        let place = json!({"root": root, "path": path, "kind": kind});
+        tampered(&w, &|d| d["places"].as_array_mut().unwrap().push(place.clone()), None);
+        fs::copy(&bad, &good.file).unwrap();
+        let listed = w.spot.list(7).unwrap();
+        assert!(listed.iter().any(|b| b.file == good.file && b.details.is_none()), "{root}: {path:.20}");
+    }
+}
