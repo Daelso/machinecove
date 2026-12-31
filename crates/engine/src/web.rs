@@ -3,6 +3,8 @@
 use crate::key::Key;
 use crate::{Error, Result};
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The only places that pictures, and lists of pictures, are fetched from.
@@ -54,11 +56,31 @@ impl From<Trouble> for Error {
     }
 }
 
+/// Whether pictures may be looked for online. All copies are the same switch, and it works at once.
+#[derive(Debug, Clone)]
+pub struct Lookups(Arc<AtomicBool>);
+
+impl Lookups {
+    pub fn new(on: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(on)))
+    }
+
+    pub fn are_on(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn turn(&self, on: bool) {
+        self.0.store(on, Ordering::Relaxed);
+    }
+}
+
 /// Tries again when a weak connection drops.
 pub struct Web {
     tries: u32,
     connect: Duration,
     off: bool,
+    /// The user's switch, for pictures.
+    lookups: Option<Lookups>,
     /// What an address may start with, up to the slash after the site's name. `None` allows every address, and
     /// lets a site pass the question on to another one.
     only: Option<Vec<String>>,
@@ -69,25 +91,36 @@ pub struct Web {
 impl Web {
     /// For something the user is waiting for and wants to succeed.
     pub fn patient() -> Self {
-        Self { tries: 4, connect: Duration::from_secs(20), off: false, only: None, stand_in: None }
+        Self { tries: 4, connect: Duration::from_secs(20), off: false, lookups: None, only: None, stand_in: None }
     }
 
-    /// For pictures, which can be fetched another time, or never if `MACHINECOVE_OFFLINE` is set.
-    pub fn brief() -> Self {
+    /// For pictures, which can be fetched another time, or never while the user has turned that off or
+    /// `MACHINECOVE_OFFLINE` is set.
+    pub fn brief(lookups: &Lookups) -> Self {
         let off = std::env::var_os("MACHINECOVE_OFFLINE").is_some();
         let stand_in = std::env::var("MACHINECOVE_PRETEND_WEB").ok().filter(|p| p.parse::<u16>().is_ok());
-        Self { off, stand_in: stand_in.map(|port| format!("http://127.0.0.1:{port}/")), ..Self::only(&PICTURES) }
+        Self {
+            off,
+            lookups: Some(lookups.clone()),
+            stand_in: stand_in.map(|port| format!("http://127.0.0.1:{port}/")),
+            ..Self::only(&PICTURES)
+        }
     }
 
     /// For addresses that start with one of these, each up to the slash after the site's name.
     pub fn only(places: &[&str]) -> Self {
         let only = Some(places.iter().map(|p| (*p).to_string()).collect());
-        Self { tries: 2, connect: Duration::from_secs(8), off: false, only, stand_in: None }
+        Self { tries: 2, connect: Duration::from_secs(8), off: false, lookups: None, only, stand_in: None }
     }
 
     fn fetch(&self, url: &str, limit: u64, key: Option<&Key>) -> std::result::Result<Reply, Trouble> {
         if self.off {
             return Err(Trouble::Other("MACHINECOVE_OFFLINE is set".into()));
+        }
+        let is_allowed = || self.lookups.as_ref().is_none_or(Lookups::are_on);
+        let turned_off = || Trouble::Other("looking for pictures online is turned off".into());
+        if !is_allowed() {
+            return Err(turned_off());
         }
         if self.only.as_ref().is_some_and(|only| !only.iter().any(|place| url.starts_with(place))) {
             return Err(Trouble::Other("the address is not one that pictures come from".into()));
@@ -129,6 +162,9 @@ impl Web {
                 Err(_) if tries < self.tries => {
                     std::thread::sleep(Duration::from_secs(tries.into()));
                     tries += 1;
+                    if !is_allowed() {
+                        return Err(turned_off());
+                    }
                 }
                 Err(e) => return Err(Trouble::Other(format!("the download failed: {e}"))),
             }

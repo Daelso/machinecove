@@ -5,7 +5,7 @@ use crate::art::picked::Shelf;
 use crate::art::{Gallery, Kind, Look, Match, Pick, Picture, give, in_steam, inside, painted};
 use crate::key::{self, Key};
 use crate::steam::{Steam, read_or_empty};
-use crate::web::{Download, Trouble};
+use crate::web::{Download, Lookups, Trouble};
 use crate::{Error, Result, files};
 use machinecove_core::shortcuts::Shortcuts;
 use serde::{Deserialize, Serialize};
@@ -126,7 +126,8 @@ fn remembering(game: &Titled, given: &[Given], user: u32) -> Titled {
     game
 }
 
-fn needs(steam: &Steam, user: u32, game: &Titled, given: &[Given]) -> Needs {
+/// `online` is whether pictures may be looked for. While they may not, only what can be painted is needed.
+fn needs(steam: &Steam, user: u32, game: &Titled, given: &[Given], online: bool) -> Needs {
     let never = |kind: Kind| {
         in_steam(steam, user, game.app_id, kind).is_none()
             && !given.iter().any(|g| g.is_for(user, game.app_id) && g.is_a(kind))
@@ -143,17 +144,21 @@ fn needs(steam: &Steam, user: u32, game: &Titled, given: &[Given]) -> Needs {
         // The user set this one in Steam.
         return Needs { cover: false, rest: false, gaps };
     };
+    // After "None of these" there is nothing to look for.
+    let online = online || game.look.store == Some(Match::Nothing);
+    // A stopgap is worth another look, or at least the right title.
+    let waits = cover.stopgap && (online || cover.title != game.title);
     let mut mine = given.iter().filter(|g| g.is_for(user, game.app_id) && !g.is_a(Kind::Cover));
-    let rest = cover.stopgap || mine.any(|g| !g.same_game(game));
+    let rest = waits || online && mine.any(|g| !g.same_game(game));
     let pick = game.look.cover.clone().unwrap_or_default();
     let changed = cover.cover.clone().unwrap_or_default() != pick;
     match pick {
         Pick::Automatic => {
-            let other = !cover.same_game(game);
-            Needs { cover: changed || cover.stopgap || other, rest: rest || other, gaps }
+            let other = online && !cover.same_game(game);
+            Needs { cover: changed || waits || other, rest: rest || other, gaps }
         }
-        Pick::Painted => Needs { cover: changed || cover.stopgap || cover.title != game.title, rest, gaps },
-        Pick::Picked(_) => Needs { cover: changed || cover.stopgap, rest, gaps },
+        Pick::Painted => Needs { cover: changed || waits || cover.title != game.title, rest, gaps },
+        Pick::Picked(_) => Needs { cover: changed || waits, rest, gaps },
     }
 }
 
@@ -179,16 +184,18 @@ pub struct Album {
     key: PathBuf,
     gallery: Gallery,
     shelf: Shelf,
+    lookups: Lookups,
 }
 
 impl Album {
     /// `data` holds MachineCove's own files; `cache` holds pictures and may be emptied at any time.
-    pub fn new(data: &Path, cache: &Path) -> Self {
+    pub fn new(data: &Path, cache: &Path, lookups: &Lookups) -> Self {
         Self {
             record: data.join("pictures.json"),
             key: key::file(data),
             gallery: Gallery::new(cache),
             shelf: Shelf::new(&data.join("covers")),
+            lookups: lookups.clone(),
         }
     }
 
@@ -212,8 +219,8 @@ impl Album {
     }
 
     fn reach(&self) -> Reach {
-        let no = || AtomicBool::new(false);
-        Reach { key: key::kept_in(&self.key), no_internet: no(), no_griddb: no(), refused: no() }
+        let off = || AtomicBool::new(!self.lookups.are_on());
+        Reach { key: key::kept_in(&self.key), no_internet: off(), no_griddb: off(), refused: AtomicBool::new(false) }
     }
 
     /// The store's pictures, and what is missing of the wanted ones from SteamGridDB.
@@ -290,10 +297,10 @@ impl Album {
 
     /// The games that have no cover in Steam yet, or pictures that no longer fit.
     pub fn wanting(&self, steam: &Steam, user: u32, games: &[Titled]) -> Vec<Titled> {
-        let given = self.load().unwrap_or_default();
+        let (given, online) = (self.load().unwrap_or_default(), self.lookups.are_on());
         let wants = |game: &Titled| {
-            let needs = needs(steam, user, game, &given);
-            needs.cover || needs.rest || !needs.gaps.is_empty()
+            let needs = needs(steam, user, game, &given, online);
+            needs.cover || needs.rest || online && !needs.gaps.is_empty()
         };
         games.iter().map(|g| remembering(g, &given, user)).filter(wants).collect()
     }
@@ -308,13 +315,13 @@ impl Album {
         step: &(dyn Fn() + Sync),
     ) -> Vec<Set> {
         let wanting = self.wanting(steam, user, games);
-        let given = self.load().unwrap_or_default();
+        let (given, online) = (self.load().unwrap_or_default(), self.lookups.are_on());
         let (next, reach, found) = (AtomicUsize::new(0), self.reach(), Mutex::new(Vec::new()));
         std::thread::scope(|scope| {
             for _ in 0..AT_ONCE.min(wanting.len()) {
                 scope.spawn(|| {
                     while let Some(game) = wanting.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let needs = needs(steam, user, game, &given);
+                        let needs = needs(steam, user, game, &given, online);
                         let mut set = self.set_for(game, &needs, web, &reach);
                         let now = in_steam(steam, user, game.app_id, Kind::Cover);
                         let now = given.iter().find(|g| Some(&g.file) == now.as_ref() && g.user == user);
@@ -382,9 +389,12 @@ impl Album {
         if !needs.rest {
             set.kinds.clone_from(&needs.gaps);
         } else if !(set.offline && picked.is_some()) {
-            // Without an answer from the store, a picked cover comes alone.
             set.kinds = Kind::ALL.to_vec();
+        } else if !self.lookups.are_on() {
+            // No answer will come, so painted pictures fill the places around a picked cover.
+            set.kinds.clone_from(&needs.gaps);
         }
+        // Otherwise a picked cover comes alone until the store answers.
         if let Some(bytes) = picked {
             set.pictures.retain(|p| p.kind != Kind::Cover);
             set.pictures.push(Picture { kind: Kind::Cover, bytes });

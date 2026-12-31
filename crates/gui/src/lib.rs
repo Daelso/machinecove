@@ -120,12 +120,14 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     }
     let session = Session::start(|news| later(move |w| w.hear(news)))?;
     session.ask(Ask::Scan);
-    let data = here::data_folder()?;
-    let album = Album::new(&data, &here::cache_folder()?);
-    let loader = Loader::start(album.clone(), |request, picture| later(move |w| w.show_cover(&request, picture)));
-    let pictures = Loader::start(album.clone(), |request, picture| later(move |w| w.show_picture(&request, picture)));
+    let (data, lookups) = (here::data_folder()?, session.lookups().clone());
+    let album = Album::new(&data, &here::cache_folder()?, &lookups);
+    let loader =
+        Loader::start(album.clone(), &lookups, |request, picture| later(move |w| w.show_cover(&request, picture)));
+    let pictures =
+        Loader::start(album.clone(), &lookups, |request, picture| later(move |w| w.show_picture(&request, picture)));
     let ring = Keyring::new(&data, &here::home()?);
-    let finder = Finder::start(album, ring, |ticket, found| later(move |w| w.found(ticket, found)));
+    let finder = Finder::start(album, ring, &lookups, |ticket, found| later(move |w| w.found(ticket, found)));
     WINDOW.with(|w| *w.borrow_mut() = Some(Window::new(&app, session, loader, pictures, finder)));
     with_window(Window::layout);
     connect(&app);

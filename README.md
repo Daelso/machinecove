@@ -155,6 +155,8 @@ Where `machinecove` is depends on how you installed it: `~/.local/bin/machinecov
 - To find pictures, MachineCove sends the titles of your games to Steam's store, and to SteamGridDB if you added a key.
   It also asks GitHub for new versions when you choose to update. It sends nothing else, and has no accounts or
   statistics.
+- Menu → Look for pictures online turns the search off. No titles are sent then, and new games get painted pictures.
+  The commands below follow the same switch.
 - Backups contain Steam's own settings, which hold your sign-in, so only your user can read them. Do not share them.
 - Updates are signed. MachineCove, or Flatpak, checks the signature before it uses one. The installer comes from GitHub
   over HTTPS and checks the download's checksum, so the first install relies on GitHub.

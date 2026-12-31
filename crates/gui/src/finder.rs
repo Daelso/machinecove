@@ -7,7 +7,7 @@ use machinecove_engine::album::{Album, Standing};
 use machinecove_engine::art::griddb::{Cover, Game, GridDb, Which};
 use machinecove_engine::art::{Match, Pick, store};
 use machinecove_engine::key::{Adopted, FILE, Key, Keyring};
-use machinecove_engine::web::{Trouble, Web};
+use machinecove_engine::web::{Lookups, Trouble, Web};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -73,13 +73,21 @@ pub struct Finder {
 }
 
 impl Finder {
-    pub fn start(album: Album, ring: Keyring, done: impl Fn(u64, Found) + Send + Sync + 'static) -> Self {
+    pub fn start(
+        album: Album,
+        ring: Keyring,
+        lookups: &Lookups,
+        done: impl Fn(u64, Found) + Send + Sync + 'static,
+    ) -> Self {
         let (send, receive) = channel();
         let receive: Arc<Mutex<Receiver<(u64, Find)>>> = Arc::new(Mutex::new(receive));
         let done = Arc::new(done);
         for _ in 0..2 {
-            let (receive, done, desk) =
-                (receive.clone(), done.clone(), Desk { album: album.clone(), ring: ring.clone() });
+            let (receive, done, desk) = (
+                receive.clone(),
+                done.clone(),
+                Desk { album: album.clone(), ring: ring.clone(), lookups: lookups.clone() },
+            );
             std::thread::spawn(move || {
                 loop {
                     let next = receive.lock().ok().and_then(|r| r.recv().ok());
@@ -99,11 +107,12 @@ impl Finder {
 struct Desk {
     album: Album,
     ring: Keyring,
+    lookups: Lookups,
 }
 
 impl Desk {
     fn find(&self, find: Find, say: &dyn Fn(Found)) {
-        let web = Web::brief();
+        let web = Web::brief(&self.lookups);
         match find {
             Find::Files(at) => say(files(at.as_deref())),
             Find::Cover { title, store, now } => {
@@ -151,6 +160,9 @@ impl Desk {
 
 /// For a page, instead of a technical reason.
 fn plain(why: &str) -> String {
+    if why.contains("turned off") {
+        return "Looking online is off in the menu".into();
+    }
     let offline = why.contains("download failed") || why.contains("OFFLINE");
     if offline { "Cannot be reached right now".into() } else { why.to_string() }
 }

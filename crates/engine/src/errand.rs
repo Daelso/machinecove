@@ -11,7 +11,7 @@ use crate::plan::Change;
 use crate::scan::{ScanOptions, scan};
 use crate::settings::Settings;
 use crate::trip::{SETTLED, Session, trip};
-use crate::web::Web;
+use crate::web::{Lookups, Web};
 use crate::{Error, Result, files, here};
 use machinecove_core::shortcuts::Field;
 use serde::{Deserialize, Serialize};
@@ -134,10 +134,11 @@ fn carry_out(errand: &Errand, returning: bool) -> Result<String> {
     let users = steam.users()?;
     let last = settings.user.or(Library::load(&library(&data))?.last_user);
     let user = here::usual_user(&users, last)?.id;
-    let album = Album::new(&data, &here::cache_folder()?);
+    let lookups = Lookups::new(settings.lookups);
+    let album = Album::new(&data, &here::cache_folder()?, &lookups);
     let real = LinuxSteam::new(&steam.root);
     let control = Returning { real: &real, returning, started: Cell::new(false) };
-    let web = Web::brief();
+    let web = Web::brief(&lookups);
     let cove = Cove { steam: &steam, user, data: &data, album: &album, web: &web, control: &control };
     perform(&cove, &settings, errand, &mut |_| {})
 }

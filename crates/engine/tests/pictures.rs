@@ -3,7 +3,7 @@
 use machinecove_engine::album::{Album, Titled};
 use machinecove_engine::art::{Gallery, Kind, Look, give, painted};
 use machinecove_engine::steam::Steam;
-use machinecove_engine::web::Download;
+use machinecove_engine::web::{Download, Lookups};
 use machinecove_engine::{Error, Result};
 use machinecove_testkit::{FakeSteam, ForeignShortcut, RECENT_USER, shortcuts_file};
 use std::collections::{BTreeMap, HashMap};
@@ -73,7 +73,7 @@ impl World {
     }
 
     fn album(&self) -> Album {
-        Album::new(self.dir.path(), &self.dir.path().join("cache"))
+        Album::new(self.dir.path(), &self.dir.path().join("cache"), &Lookups::new(true))
     }
 
     /// Finds and places the pictures for shortcut 99.

@@ -9,7 +9,7 @@ use machinecove_engine::art::{Kind, Look, Match, Pick, store};
 use machinecove_engine::key::{Adopted, Key, Keyring};
 use machinecove_engine::settings::Settings;
 use machinecove_engine::steam::Steam;
-use machinecove_engine::web::{Download, Reply, Trouble, Web};
+use machinecove_engine::web::{Download, Lookups, Reply, Trouble, Web};
 use machinecove_engine::{Error, Result};
 use machinecove_testkit::{FakeSteam, ForeignShortcut, RECENT_USER, shortcuts_file};
 use std::cell::RefCell;
@@ -164,7 +164,7 @@ fn status(line: &str, more: &str) -> String {
 
 #[test]
 fn pictures_come_only_from_the_known_places() {
-    let web = Web::brief();
+    let web = Web::brief(&Lookups::new(true));
     for url in [
         "http://cdn2.steamgriddb.com/grid/a.png",
         "https://example.com/a.png",
@@ -176,6 +176,17 @@ fn pictures_come_only_from_the_known_places() {
         let e = web.get(url, 10).unwrap_err();
         assert!(e.to_string().contains("address"), "{url}: {e}");
     }
+}
+
+#[test]
+fn no_download_starts_while_looking_is_off() {
+    let (lookups, key) = (Lookups::new(true), Key::parse(SECRET.as_bytes()).unwrap());
+    let web = Web::brief(&lookups);
+    lookups.turn(false);
+    let why = web.get("https://api.steampowered.com/x", 10).unwrap_err().to_string();
+    assert!(why.contains("turned off"), "{why}");
+    let Err(Trouble::Other(why)) = web.ask("https://www.steamgriddb.com/x", 10, &key) else { panic!() };
+    assert!(why.contains("turned off"), "{why}");
 }
 
 #[test]
@@ -422,7 +433,7 @@ impl World {
     }
 
     fn album(&self) -> Album {
-        Album::new(self.dir.path(), &self.dir.path().join("cache"))
+        Album::new(self.dir.path(), &self.dir.path().join("cache"), &Lookups::new(true))
     }
 
     fn game(title: &str, look: &Look) -> Titled {
@@ -602,6 +613,9 @@ fn choices_are_kept_and_older_settings_still_load() {
     let mut settings = Settings::load(&file).unwrap();
     let choice = settings.choices.get_mut(std::path::Path::new("/g/Ox")).unwrap();
     assert_eq!((choice.title.as_deref(), &choice.look), (Some("Ox!"), &Look::default()));
+    assert!(settings.lookups, "on unless turned off");
+    settings.lookups = false;
+    let choice = settings.choices.get_mut(std::path::Path::new("/g/Ox")).unwrap();
     choice.look = Look { store: Some(Match::App(8)), cover: Some(Pick::Picked("a.jpg".into())) };
     settings.save(&file).unwrap();
     assert_eq!(Settings::load(&file).unwrap(), settings);

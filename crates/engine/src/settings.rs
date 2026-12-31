@@ -26,11 +26,18 @@ pub struct Settings {
     /// Where the user last picked a picture from.
     #[serde(default)]
     pub picture_folder: Option<PathBuf>,
+    /// Look for pictures online.
+    #[serde(default = "yes")]
+    pub lookups: bool,
     /// The introduction was finished or skipped.
     #[serde(default)]
     pub introduced: bool,
     #[serde(default)]
     pub choices: BTreeMap<PathBuf, Choice>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -42,6 +49,7 @@ impl Default for Settings {
             tool: None,
             remove_missing: false,
             picture_folder: None,
+            lookups: true,
             introduced: false,
             choices: BTreeMap::new(),
         }

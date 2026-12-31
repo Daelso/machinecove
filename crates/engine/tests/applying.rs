@@ -11,7 +11,7 @@ use machinecove_engine::live::Shown;
 use machinecove_engine::plan::Options;
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
 use machinecove_engine::steam::Steam;
-use machinecove_engine::web::Download;
+use machinecove_engine::web::{Download, Lookups};
 use machinecove_engine::{Error, Result};
 use machinecove_testkit::{self as kit, FakeExe, FakeSteam, RECENT_USER, write};
 use std::cell::{Cell, RefCell};
@@ -379,7 +379,7 @@ impl Download for NoInternet {
 fn a_game_gets_its_pictures_with_the_shortcut_and_loses_them_with_undo() {
     let w = World::new();
     let steam = Pretend::new();
-    let album = Album::new(w.library.parent().unwrap(), &w.dir.path().join("cache"));
+    let album = Album::new(w.library.parent().unwrap(), &w.dir.path().join("cache"), &Lookups::new(true));
     let cove = Cove {
         steam: &w.steam,
         user: RECENT_USER,
@@ -413,7 +413,7 @@ fn a_game_gets_its_pictures_with_the_shortcut_and_loses_them_with_undo() {
 fn a_failed_apply_leaves_no_pictures_behind() {
     let w = World::new();
     let steam = Pretend { closes: false, ..Pretend::new() };
-    let album = Album::new(w.library.parent().unwrap(), &w.dir.path().join("cache"));
+    let album = Album::new(w.library.parent().unwrap(), &w.dir.path().join("cache"), &Lookups::new(true));
     let data = w.library.parent().unwrap();
     let cove = Cove { steam: &w.steam, user: RECENT_USER, data, album: &album, web: &NoInternet, control: &steam };
     let plan = cove.preview(&w.scans, &w.options).unwrap();
@@ -426,7 +426,7 @@ fn a_failed_apply_leaves_no_pictures_behind() {
 fn machinecove_can_put_itself_in_steam_with_its_own_pictures() {
     let w = World::new();
     let (steam, data) = (Pretend::new(), w.library.parent().unwrap());
-    let album = Album::new(data, &w.dir.path().join("cache"));
+    let album = Album::new(data, &w.dir.path().join("cache"), &Lookups::new(true));
     let cove = Cove { steam: &w.steam, user: RECENT_USER, data, album: &album, web: &NoInternet, control: &steam };
     let exe = w.dir.path().join("machinecove");
     fs::write(&exe, "x").unwrap();
@@ -456,7 +456,7 @@ fn a_running_steam_is_asked_to_show_missing_covers_at_once() {
         let w = World::new();
         let steam = Pretend { listens, ..Pretend::new() };
         let data = w.library.parent().unwrap();
-        let album = Album::new(data, &w.dir.path().join("cache"));
+        let album = Album::new(data, &w.dir.path().join("cache"), &Lookups::new(true));
         let cove = Cove { steam: &w.steam, user: RECENT_USER, data, album: &album, web: &NoInternet, control: &steam };
         let (scans, options) = (&w.scans, &w.options);
         let plan = cove.preview(scans, options).unwrap();
@@ -481,7 +481,7 @@ fn a_new_cover_needs_no_restart_and_undo_takes_it_away() {
         let mut w = World::new();
         let steam = Pretend { listens, ..Pretend::new() };
         let data = w.library.parent().unwrap().to_path_buf();
-        let album = Album::new(&data, &w.dir.path().join("cache"));
+        let album = Album::new(&data, &w.dir.path().join("cache"), &Lookups::new(true));
         let user = RECENT_USER;
         let cove = |w: &World, f: &dyn Fn(&Cove)| {
             f(&Cove { steam: &w.steam, user, data: &data, album: &album, web: &NoInternet, control: &steam });
@@ -548,7 +548,7 @@ fn a_cover_set_in_steam_is_reported_and_kept() {
     use machinecove_engine::cove::Dressed;
     let mut w = World::new();
     let (steam, data) = (Pretend::new(), w.library.parent().unwrap().to_path_buf());
-    let album = Album::new(&data, &w.dir.path().join("cache"));
+    let album = Album::new(&data, &w.dir.path().join("cache"), &Lookups::new(true));
     let place = w.scans[0].games.iter().find(|g| g.exe.is_some()).unwrap().place.clone();
     let user = RECENT_USER;
     let cove = Cove { steam: &w.steam, user, data: &data, album: &album, web: &NoInternet, control: &steam };
