@@ -5,7 +5,7 @@
 use machinecove_core::saves::{Kind, Place, Root};
 use machinecove_engine::control::Playing;
 use machinecove_engine::saves::look::Roots;
-use machinecove_engine::saves::restore::{Job, Restored, Settled, give_up, restore, settle};
+use machinecove_engine::saves::restore::{GivenUp, Job, Restored, Settled, give_up, restore, settle};
 use machinecove_engine::saves::store::{self, Backup, Order, Sort, Spot};
 use machinecove_engine::saves::{Step, Watch};
 use machinecove_engine::{Error, Result};
@@ -909,19 +909,28 @@ fn a_restore_that_can_never_be_finished_can_be_left_as_it_is() {
         let there = picture(&w.top());
         let Settled::Waiting(why) = w.settle(&Quiet).unwrap() else { panic!() };
         assert!(why.contains("not in"), "{why}");
-        let kept = w.with_job(give_up).unwrap().unwrap();
+        let GivenUp::Kept(kept) = w.with_job(|job| give_up(job, None)).unwrap() else { panic!() };
         assert_eq!(picture(&w.top()), there, "nothing is touched");
         assert!(!w.journal());
         let listed = w.spot.list(7).unwrap();
-        assert!(listed.iter().any(|b| b.file == kept && b.sort == Sort::Own), "{listed:?}");
+        assert!(listed.iter().any(|b| b.file == kept[0] && b.sort == Sort::Own), "{listed:?}");
         w.assert_nothing_is_lost(&["played since"], "afterwards");
     }
     // Notes that cannot be read are no reason to be stuck either.
     let w = half_swapped();
     fs::write(w.dir.path().join("data/restores/7.json"), "{").unwrap();
     let there = picture(&w.top());
-    assert_eq!(w.with_job(give_up).unwrap(), None);
+    let GivenUp::Kept(kept) = w.with_job(|job| give_up(job, None)).unwrap() else { panic!() };
     assert!(!w.journal() && picture(&w.top()) == there);
+    for n in 0..6 {
+        w.write("Saves/new.sav", &format!("played {n}"));
+        w.restore(&Quiet).unwrap();
+    }
+    assert!(kept[0].exists(), "it is not dropped as an old copy");
+    // One of a newer version does make sense, only not here.
+    let w = half_swapped();
+    fs::write(w.dir.path().join("data/restores/7.json"), r#"{"version": 99}"#).unwrap();
+    assert!(w.with_job(|job| give_up(job, None)).is_err() && w.journal());
 }
 
 #[test]
@@ -953,4 +962,70 @@ fn a_safety_copy_on_a_card_with_another_path_is_found() {
     let done = w.with_job(|job| settle(&Job { spot: &own, own_spot: &own, spots: &[moved], ..*job }, &Quiet)).unwrap();
     assert!(matches!(done, Settled::PutBack { .. }), "{done:?}");
     assert_eq!(picture(&w.top()), before);
+}
+
+#[test]
+fn what_a_game_writes_to_a_file_it_opened_before_it_was_moved_is_kept() {
+    use std::io::Write;
+    /// Starts the game at a step of putting back. It opens a save then, and writes to it when all is over.
+    struct Opens<'a>(&'a World, u32, Cell<u32>, RefCell<Option<fs::File>>);
+    impl Watch for Opens<'_> {
+        fn step(&self, step: Step) -> Result<()> {
+            if step == Step::PuttingBack && self.2.replace(self.2.get() + 1) == self.1 {
+                *self.0.playing.borrow_mut() = Playing::Yes;
+                let path = self.0.game().join("Saves/changed.sav");
+                *self.3.borrow_mut() = fs::File::options().append(true).open(path).ok();
+            }
+            Ok(())
+        }
+    }
+    for_every_step(|n| {
+        let w = swapped_until(14);
+        let opens = Opens(&w, n, Cell::new(0), RefCell::new(None));
+        let _ = w.settle(&opens);
+        if let Some(mut file) = opens.3.take() {
+            file.write_all(b", played on").unwrap();
+            let is_kept = || w.known().iter().any(|k| k.ends_with(", played on"));
+            assert!(is_kept(), "opened at {n}");
+            *w.playing.borrow_mut() = Playing::No;
+            w.settle(&Quiet).unwrap();
+            assert!(is_kept() && !w.journal(), "opened at {n}, afterwards");
+        }
+        opens.2.get() > n
+    });
+}
+
+#[test]
+fn deleted_files_that_come_back_after_a_power_cut_are_deleted_again() {
+    let w = swapped_until(16);
+    let gone = work_folder(&w).join("gone");
+    struct Three<'a>(&'a Path);
+    impl Watch for Three<'_> {
+        fn step(&self, _: Step) -> Result<()> {
+            let some = fs::read_dir(self.0).is_ok_and(|all| all.count() >= 3);
+            if some { Err(Error::new("a pretend failure")) } else { Ok(()) }
+        }
+    }
+    assert!(w.settle(&Three(&gone)).is_err());
+    let inside = |f: PathBuf| (fs::read(&f).unwrap(), f);
+    let old: Vec<(Vec<u8>, PathBuf)> = fs::read_dir(&gone).unwrap().map(|e| inside(e.unwrap().path())).collect();
+    /// Stops dead once the old ones are deleted, while the list still names them.
+    struct Dies<'a>(&'a Path, &'a Path);
+    impl Watch for Dies<'_> {
+        fn step(&self, _: Step) -> Result<()> {
+            if fs::read_dir(self.0).unwrap().next().is_none() {
+                let journal: serde_json::Value = serde_json::from_slice(&fs::read(self.1).unwrap()).unwrap();
+                assert!(journal["gone"].as_array().unwrap().len() >= 3);
+                panic_any(Dead);
+            }
+            Ok(())
+        }
+    }
+    let journal = w.dir.path().join("data/restores/7.json");
+    assert!(catch_unwind(AssertUnwindSafe(|| w.settle(&Dies(&gone, &journal)))).is_err());
+    for (bytes, file) in old {
+        fs::write(file, bytes).unwrap();
+    }
+    assert!(matches!(w.settle(&Quiet).unwrap(), Settled::PutBack { .. }));
+    w.assert_old_or_new("afterwards");
 }

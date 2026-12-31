@@ -15,7 +15,7 @@ use machinecove_engine::here;
 use machinecove_engine::key::{self, Adopted, Keyring};
 use machinecove_engine::library::Library;
 use machinecove_engine::plan::{Change, Launch, Plan, Status};
-use machinecove_engine::saves::restore::Settled;
+use machinecove_engine::saves::restore::{GivenUp, Settled};
 use machinecove_engine::saves::store::{Backup, free_space, size_in_words};
 use machinecove_engine::saves::{Saves, Step, Subject, Trouble as SavesTrouble, Watch};
 use machinecove_engine::scan::{ScanOptions, ScanResult, scan};
@@ -665,23 +665,29 @@ impl Core {
                 .settle(&teller)
                 .map(|(text, is_over)| (None, if is_over { "Done" } else { "Not finished yet" }, text.join("\n")))
                 .map_err(Into::into),
-            SavesAsk::GiveUp(key) => {
+            SavesAsk::GiveUp(key, without_copy) => {
                 let library = Library::load(&cove::library(&self.data)).unwrap_or_default();
                 let known = library.games.iter().find(|g| g.place == Path::new(&key)).map(|g| g.app_id);
                 let app_id = known.or(key.parse().ok()).ok_or_else(|| Error::new("This game is not known."));
-                app_id.and_then(|id| self.with_saves(|saves, _| saves.give_up(id))).map_err(Into::into).map(|kept| {
-                    let text = match kept {
-                        Some(file) => format!(
-                            "MachineCove does not try to finish this restore any more. The copy from before it is one of \
-                             your own backups now, in {}.",
-                            folder_of(&file)
-                        ),
-                        None => "MachineCove does not try to finish this restore any more. There is no copy from before \
-                                 it, or its drive is not there."
-                            .into(),
-                    };
-                    (Some(key), "Left as it is", text)
-                })
+                let done = app_id.and_then(|id| self.with_saves(|saves, _| saves.give_up(id, without_copy)));
+                let more = match &done {
+                    Err(_) => String::new(),
+                    Ok(GivenUp::Missing(copy)) => return say(SavesNews::CopyMissing(key, copy.clone())),
+                    Ok(GivenUp::Kept(all)) => match all.as_slice() {
+                        [] => "There was no copy from before it.".into(),
+                        [one] => {
+                            format!("The copy from before it is one of your own backups now, in {}.", folder_of(one))
+                        }
+                        [one, ..] => {
+                            format!("All copies from before a restore are your own backups now, in {}.", folder_of(one))
+                        }
+                    },
+                    Ok(GivenUp::Without(copy)) => {
+                        format!("If the copy in {} turns up, it becomes one of your own backups.", folder_of(copy))
+                    }
+                };
+                let text = format!("MachineCove does not try to finish this restore any more. {more}");
+                done.map(|_| (Some(key), "Left as it is", text)).map_err(Into::into)
             }
             SavesAsk::NewNotes => {
                 self.with_saves(|s, _| s.start_new_notes()).map(|()| (None, "", String::new())).map_err(Into::into)

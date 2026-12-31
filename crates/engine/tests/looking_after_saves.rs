@@ -5,7 +5,7 @@ use machinecove_core::saves::{Kind, Place, Root};
 use machinecove_engine::Result;
 use machinecove_engine::control::Playing;
 use machinecove_engine::saves::list;
-use machinecove_engine::saves::restore::Restored;
+use machinecove_engine::saves::restore::{GivenUp, Restored};
 use machinecove_engine::saves::store::{Backup, Sort};
 use machinecove_engine::saves::{
     Basis, Comparison, Doubt, ListState, Registry, Saves, Step, Subject, Survey, Trouble, Watch,
@@ -518,4 +518,39 @@ fn damaged_notes_can_be_put_aside_but_not_those_of_a_newer_version() {
     w.with(|s| s.start_new_notes()).unwrap();
     let kept = fs::read_dir(w.data()).unwrap().any(|e| e.unwrap().file_name().to_str().unwrap().contains("damaged"));
     assert!(kept && w.with(|s| s.spot()).is_ok() && w.with(|s| s.backups(ID)).unwrap().all.len() == 1);
+}
+
+#[test]
+fn a_copy_on_a_missing_card_is_kept_as_soon_as_it_is_back() {
+    struct Dies;
+    impl Watch for Dies {
+        fn step(&self, step: Step) -> Result<()> {
+            if step == Step::Swapping { std::panic::resume_unwind(Box::new(())) } else { Ok(()) }
+        }
+    }
+    let w = World::new();
+    w.save(&roaming("Ox/a.sav"), "then");
+    let places = [folder(&roaming("Ox"))];
+    let backup = w.back_up(&places).unwrap();
+    let (card, away) = (w.dir.path().join("media/card"), w.dir.path().join("away"));
+    fs::create_dir_all(&card).unwrap();
+    w.with(|s| s.choose_spot(&card)).unwrap();
+    w.save(&roaming("Ox/a.sav"), "now");
+    let dead = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.restore(&backup, &places, &Dies)));
+    assert!(dead.is_err() && w.with(|s| s.unfinished()).unwrap().len() == 1);
+
+    fs::rename(&card, &away).unwrap();
+    assert!(matches!(w.with(|s| s.give_up(ID, false)).unwrap(), GivenUp::Missing(_)));
+    assert_eq!(w.with(|s| s.unfinished()).unwrap().len(), 1, "nothing is given up without a yes");
+    assert!(matches!(w.with(|s| s.give_up(ID, true)).unwrap(), GivenUp::Without(_)));
+    assert!(w.with(|s| s.unfinished()).unwrap().is_empty());
+
+    fs::rename(&away, w.dir.path().join("media/card1")).unwrap();
+    for n in 0..6 {
+        w.save(&roaming("Ox/a.sav"), &format!("played {n}"));
+        w.restore(&backup, &places, &Quiet).unwrap();
+    }
+    let all = w.with(|s| s.backups(ID)).unwrap().all;
+    let own: Vec<_> = all.iter().filter(|b| b.sort == Sort::Own && b.file != backup.file).collect();
+    assert_eq!((own.len(), own[0].details.as_ref().unwrap().bytes()), (1, 3), "{all:?}");
 }

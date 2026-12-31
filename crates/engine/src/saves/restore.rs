@@ -218,15 +218,24 @@ impl Job<'_> {
     }
 
     fn read(&self) -> Result<Option<Journal>> {
+        self.load()?.transpose()
+    }
+
+    /// The inner error is for a journal that makes no sense. One that cannot be read now, or that a newer version
+    /// wrote, may still be of use.
+    fn load(&self) -> Result<Option<Result<Journal>>> {
+        #[derive(Deserialize)]
+        struct Format {
+            version: u32,
+        }
         let path = self.journal_file();
         let Some(bytes) = files::read(&path)? else { return Ok(None) };
-        let journal: Journal = serde_json::from_slice(&bytes).map_err(|_| {
-            Error::at(&path, "the notes on an unfinished restore cannot be read, so its saves are left alone")
-        })?;
-        if journal.version > VERSION {
+        if serde_json::from_slice::<Format>(&bytes).is_ok_and(|f| f.version > VERSION) {
             return Err(Error::at(&path, "written by a newer version of MachineCove"));
         }
-        Ok(Some(journal))
+        Ok(Some(serde_json::from_slice(&bytes).map_err(|_| {
+            Error::at(&path, "the notes on an unfinished restore cannot be read, so its saves are left alone")
+        })))
     }
 
     fn forget(&self) -> Result<()> {
@@ -359,15 +368,55 @@ pub fn settle(job: &Job, watch: &dyn Watch) -> Result<Settled> {
     }
 }
 
+/// What came of leaving an unfinished restore as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GivenUp {
+    /// These copies from before a restore are the user's own backups now.
+    Kept(Vec<PathBuf>),
+    /// Nothing was done yet, because the copy from before the restore is not there.
+    Missing(PathBuf),
+    /// The user went on without the copy. It becomes one of their own as soon as it is there again.
+    Without(PathBuf),
+}
+
+/// Notes a copy that has to become the user's own once it is there again.
+pub type Remember<'a> = &'a dyn Fn(&Path) -> Result<()>;
+
 /// Leaves an unfinished restore as it is, because the user wants that. Changes no save, wherever it is by now, and makes
-/// the copy from before the restore one of the user's own, so that it is never dropped.
-pub fn give_up(job: &Job) -> Result<Option<PathBuf>> {
-    // The notes may be what is damaged.
-    let safety = job.read().ok().flatten().and_then(|j| j.safety).and_then(|s| job.whereabouts(&s));
-    let kept =
-        safety.map(|file| store::keep(&Backup { file, sort: Sort::Safety, bytes: 0, details: None })).transpose()?;
-    job.forget()?;
-    Ok(kept.map(|k| k.file))
+/// the copy from before the restore one of the user's own, so that it is never dropped. If that copy is not there, it is
+/// given to `remember`, and without that nothing happens.
+pub fn give_up(job: &Job, remember: Option<Remember>) -> Result<GivenUp> {
+    let done = match job.load()? {
+        None => GivenUp::Kept(Vec::new()),
+        Some(Ok(Journal { safety: None, .. })) => GivenUp::Kept(Vec::new()),
+        Some(Ok(Journal { safety: Some(safety), .. })) => match (job.whereabouts(&safety), remember) {
+            (Some(file), _) => GivenUp::Kept(vec![make_own(file)?]),
+            (None, None) => return Ok(GivenUp::Missing(safety)),
+            (None, Some(remember)) => {
+                remember(&safety)?;
+                GivenUp::Without(safety)
+            }
+        },
+        // Nobody knows which copy it was, so all of this game stay.
+        Some(Err(_)) => {
+            let mut kept = Vec::new();
+            for spot in job.spots.iter().chain([job.own_spot]).filter(|s| s.is_there()) {
+                for copy in spot.list(job.app_id)?.into_iter().filter(|b| b.sort == Sort::Safety) {
+                    kept.push(make_own(copy.file)?);
+                }
+            }
+            GivenUp::Kept(kept)
+        }
+    };
+    if job.journal_file().exists() {
+        job.forget()?;
+    }
+    Ok(done)
+}
+
+/// Makes a copy from before a restore one of the user's own backups, whatever state it is in.
+pub(super) fn make_own(file: PathBuf) -> Result<PathBuf> {
+    Ok(store::keep(&Backup { file, sort: Sort::Safety, bytes: 0, details: None })?.file)
 }
 
 /// `is_fresh` if both backups were checked just now.
@@ -699,6 +748,10 @@ impl<'a> Copies<'a> {
         if !late.files.is_empty() {
             self.make(journal, trees, &late, watch)?;
         }
+        // A game that was started meanwhile may have opened one before it was moved, and would write into nothing.
+        if !items.is_empty() && (self.job.playing)() != Playing::No {
+            return Err(Error::new(CLOSE_IT));
+        }
         for item in items {
             watch.step(Step::CleaningUp)?;
             let tree = tree_of(trees, item.root)?;
@@ -725,6 +778,8 @@ fn put_back(job: &Job, journal: &Journal, trees: &Trees, is_fresh: bool, watch: 
     // Left when putting back was interrupted itself.
     let gone = journal.gone(trees)?;
     copies.drop_all(&mut journal, trees, &gone, watch)?;
+    // Their numbers are used again below, so none of them may come back after a power cut.
+    sync(&journal, trees)?;
 
     let is_aside = |number: usize, kept: &Kept| -> Result<bool> { Ok(journal.aside(trees, number, kept)?.is_some()) };
     let numbered: BTreeMap<(Root, &str), usize> =
