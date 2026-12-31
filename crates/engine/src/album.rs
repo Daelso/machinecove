@@ -227,6 +227,7 @@ impl Album {
     fn look_up(&self, title: &str, game: Match, wanted: &[Kind], web: &dyn Download, reach: &Reach) -> LookedUp {
         let is = |flag: &AtomicBool| flag.load(Ordering::Relaxed);
         let mut out = LookedUp::default();
+        let off = !self.lookups.are_on();
         // Once something has turned out to be out of reach, only what is already here is used.
         let store = if is(&reach.no_internet) { &Nowhere } else { web };
         match self.gallery.from_store(title, game, store) {
@@ -234,11 +235,21 @@ impl Album {
             Err(_) => {
                 reach.no_internet.store(true, Ordering::Relaxed);
                 (out.offline, out.unsure) = (true, true);
-                return out;
+                if !off {
+                    return out;
+                }
             }
         }
         let missing: Vec<Kind> =
             wanted.iter().copied().filter(|k| !out.pictures.iter().any(|p| p.kind == *k)).collect();
+        if off {
+            // No answer will come, so everything that was fetched before counts, however old.
+            let kept = self.gallery.from_griddb(title, game, &missing, None).pictures;
+            out.unsure |= reach.key.is_some() && game != Match::Nothing && kept.len() < missing.len();
+            out.pictures.extend(kept);
+            out.offline &= !out.pictures.iter().any(|p| p.kind == Kind::Cover);
+            return out;
+        }
         let web = if is(&reach.no_griddb) || is(&reach.no_internet) { &Nowhere } else { web };
         let db = reach.key.as_ref().filter(|_| !is(&reach.refused)).map(|key| GridDb { web, key });
         let more = self.gallery.from_griddb(title, game, &missing, db.as_ref());
@@ -323,6 +334,9 @@ impl Album {
                     while let Some(game) = wanting.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let needs = needs(steam, user, game, &given, online);
                         let mut set = self.set_for(game, &needs, web, &reach);
+                        if set.unsure && !self.lookups.are_on() {
+                            Self::keep_found(&mut set, user, &given);
+                        }
                         let now = in_steam(steam, user, game.app_id, Kind::Cover);
                         let now = given.iter().find(|g| Some(&g.file) == now.as_ref() && g.user == user);
                         let picks = |g: &Given| g.cover.clone().unwrap_or_default();
@@ -331,7 +345,10 @@ impl Album {
                             let still = g.stopgap && set.stopgap && g.same_game(game) && g.title == game.title;
                             // Until the store answers, its older pictures are better than painted ones.
                             if (still && set.unsure) || (!g.stopgap && set.offline) {
-                                set.kinds.clear();
+                                // One that the user chose does not come from the store.
+                                let chosen = needs.cover && picks(g) != Pick::Automatic && g.title != game.title;
+                                set.kinds.retain(|k| chosen && *k == Kind::Cover);
+                                set.pictures.retain(|p| set.kinds.contains(&p.kind));
                             } else if still {
                                 // The same stopgap again would change nothing.
                                 self.keep_news(&mut set, steam, user, &given);
@@ -346,6 +363,18 @@ impl Album {
             }
         });
         found.into_inner().unwrap_or_default()
+    }
+
+    /// While nothing can be looked up, a picture that was found once does not make way for a painted one.
+    fn keep_found(set: &mut Set, user: u32, given: &[Given]) {
+        let id = set.game.app_id;
+        let (pictures, found) = (&set.pictures, &set.found);
+        set.kinds.retain(|kind| {
+            let was_found = || given.iter().any(|g| g.is_for(user, id) && g.is_a(*kind) && !g.stopgap);
+            let has_new = pictures.iter().any(|p| p.kind == *kind);
+            *kind == Kind::Cover || has_new && (found.contains(kind) || !was_found())
+        });
+        set.pictures.retain(|p| set.kinds.contains(&p.kind));
     }
 
     /// Leaves only the places that get something they do not have yet. A painted picture replaces nothing.

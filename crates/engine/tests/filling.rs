@@ -420,6 +420,54 @@ fn a_cover_can_still_be_changed_to_a_painted_one_while_looking_is_off() {
     assert!(!w.is_green("99p") && !w.wants("Hidden Gem"));
 }
 
+#[test]
+fn pictures_fetched_long_ago_still_count_while_looking_is_off() {
+    let w = World::with_key();
+    w.illustrate("Hidden Gem", &net(&ALL));
+    // The note that the store does not know this game has run out.
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 24 * 60 * 60);
+    let mut notes = 0;
+    for folder in fs::read_dir(w.dir.path().join("cache")).unwrap().flatten() {
+        if let Ok(note) = fs::File::options().write(true).open(folder.path().join("unknown")) {
+            note.set_modified(long_ago).unwrap();
+            notes += 1;
+        }
+    }
+    assert_eq!(notes, 1);
+    w.lookups.turn(false);
+    let web = net(&ALL);
+    assert!(w.album().cover("Hidden Gem", &Look::default(), &web).is_some());
+    let before = w.files();
+    fs::remove_file(w.grid.join(before.keys().find(|n| n.starts_with("99p")).unwrap())).unwrap();
+    w.illustrate("Hidden Gem", &web);
+    assert_eq!(w.files(), before);
+    assert!(!w.wants("Hidden Gem"));
+
+    // Even without them, a painted picture does not take the place of a found one.
+    fs::remove_dir_all(w.dir.path().join("cache")).unwrap();
+    fs::remove_file(w.grid.join(before.keys().find(|n| n.starts_with("99p")).unwrap())).unwrap();
+    w.illustrate("Hidden Gem", &web);
+    assert!(w.is_green("99_hero") && w.is_green("99_icon") && w.names().iter().any(|n| n.starts_with("99_logo")));
+    assert!(!w.is_green("99p") && !w.wants("Hidden Gem"));
+    w.lookups.turn(true);
+    w.illustrate("Hidden Gem", &web);
+    assert_eq!(w.files(), before);
+}
+
+#[test]
+fn a_painted_cover_follows_a_new_title_even_when_nothing_can_be_looked_up() {
+    for off in [true, false] {
+        let mut w = World::with_key();
+        w.look.cover = Some(Pick::Painted);
+        w.illustrate("Hidden Gem", &Net { trouble: Some(Trouble::Busy), ..net(&ALL) });
+        let before = w.files()["99p.png"].clone();
+        w.lookups.turn(!off);
+        assert_eq!(w.illustrate("Other Gem", &Net { offline: true, ..net(&[]) }), 1);
+        assert_ne!(w.files()["99p.png"], before);
+        assert!(!off || !w.wants("Other Gem"));
+    }
+}
+
 // ---- icons
 
 fn png_icon(width: u32, colour: [u8; 4]) -> Vec<u8> {

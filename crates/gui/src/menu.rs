@@ -1,7 +1,7 @@
 //! The pages of the side panel: what each one lists, and what choosing a row does. No drawing here.
 
 use crate::intro::{self, Stop};
-use crate::session::{Entry, Game, State, View, name, tool_name};
+use crate::session::{Entry, Game, State, View, name, start_of, tool_name};
 use machinecove_core::launch::{self, Stand, Switch};
 use machinecove_engine::art::{Look, Match, Pick};
 use machinecove_engine::errand::Errand;
@@ -235,8 +235,8 @@ fn main_menu(view: &View) -> Sheet {
     }
     let on = view.settings.lookups;
     let detail = match (on, view.has_key) {
-        (true, true) => "Sends the titles of your games to Steam's store and SteamGridDB",
-        (true, false) => "Sends the titles of your games to Steam's store",
+        (true, true) => "Sends game titles to Steam's store and SteamGridDB",
+        (true, false) => "Sends game titles to Steam's store",
         (false, _) => "Off. New games get painted ones",
     };
     rows.push(Row::choice("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
@@ -352,7 +352,7 @@ fn choose_launch(entry: &Entry, settings: &Settings, line: String) -> Option<Set
 fn launch(entry: &Entry, settings: &Settings) -> Option<Sheet> {
     let game = entry.game.as_ref()?;
     let line = launch_line(game, settings);
-    let shown = if line.is_empty() { "None" } else { line };
+    let shown = if line.is_empty() { "None".into() } else { start_of(line) };
     let title = "Launch options".to_string();
     if game.launch.is_theirs {
         let text = format!(
@@ -368,7 +368,7 @@ fn launch(entry: &Entry, settings: &Settings) -> Option<Sheet> {
             Switch::DirectX11 => ("Use DirectX 11", "Works in some games, mostly Unreal ones"),
             Switch::Window => ("Start in a window", "Works in some games"),
             Switch::Mods => ("Load mods from the game folder", "For mod loaders such as BepInEx"),
-            Switch::Log => ("Write a log file", "steam-….log in your home folder"),
+            Switch::Log => ("Write a log file", "In your home folder. Its name starts with steam-"),
         };
         rows.push(match (switch.stand(line), switch.turned(line)) {
             (Some(stand), Some(turned)) => {

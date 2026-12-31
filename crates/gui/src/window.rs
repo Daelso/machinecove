@@ -351,10 +351,11 @@ impl Window {
             Some(Typing::Title(key)) => {
                 let entry = self.entries.iter().find(|e| e.key == key);
                 let settings = entry.and_then(|e| menu::renamed(e, &self.view.settings, text));
-                self.back(1);
+                // First, because the rows of the page below hold a copy of the settings.
                 if let Some(settings) = settings {
                     self.save(settings);
                 }
+                self.back(1);
             }
             Some(Typing::Launch(key)) => {
                 let entry = self.entries.iter().find(|e| e.key == key);
@@ -711,7 +712,11 @@ impl Window {
             News::Dressed { chosen, text } => {
                 let title = if chosen.is_some() { "The picture is set" } else { "That did not work" };
                 if let Some(settings) = chosen {
-                    self.view.settings = *settings;
+                    // Only what the worker chose. Everything else may be newer here.
+                    for (place, choice) in settings.choices {
+                        self.view.settings.choices.entry(place).or_default().look = choice.look;
+                    }
+                    self.view.settings.picture_folder = settings.picture_folder;
                     // Back to the game. After a failure, back to the pictures.
                     let game = self.pages.iter().position(|(p, _)| matches!(p, Page::Game(_)));
                     self.pages.truncate(game.map_or(0, |at| at + 1));

@@ -587,7 +587,7 @@ pub fn tool_name(tools: &[Tool], name: &str) -> String {
 }
 
 /// As much of a long line as fits in a list.
-fn start_of(line: &str) -> String {
+pub fn start_of(line: &str) -> String {
     let start: String = line.chars().take(90).collect();
     if start.len() < line.len() { format!("{start}…") } else { start }
 }
