@@ -113,6 +113,9 @@ below it.
 | X | X | Add the ticked games to Steam |
 | ☰ | Esc | Menu |
 
+MachineCove makes short, quiet sounds when you move, choose and go back, and when work is done. Menu → Settings → Sounds
+turns them off.
+
 Steam only reads its list of games when it starts. In Desktop Mode, Steam closes for a moment and comes back. In Gaming
 Mode, the screen goes to Desktop Mode for about a minute and returns by itself. If Steam has only just started,
 MachineCove waits until it has been up for a minute and a half: SteamOS takes several short sessions in a row for a broken
@@ -248,6 +251,6 @@ cargo test --workspace                       # uses pretend Steam folders, never
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). The Barlow fonts are under the SIL Open Font License. `vendor/inno` is a changed copy of
-[inno](https://github.com/russellbanks/inno), under the MIT license or the Apache License 2.0. MachineCove is not
-connected to Valve, Steam, GOG or SteamGridDB.
+[GPL-3.0-or-later](LICENSE). The sounds are made for MachineCove and calculated by it. The Barlow fonts are under the
+SIL Open Font License. `vendor/inno` is a changed copy of [inno](https://github.com/russellbanks/inno), under the MIT
+license or the Apache License 2.0. MachineCove is not connected to Valve, Steam, GOG or SteamGridDB.

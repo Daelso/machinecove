@@ -10,7 +10,6 @@ mod pad;
 mod picker;
 mod saves;
 mod session;
-#[allow(dead_code)] // Until there is a switch for it.
 mod sound;
 mod window;
 
@@ -133,7 +132,8 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
         Loader::start(album.clone(), &lookups, |request, picture| later(move |w| w.show_picture(&request, picture)));
     let ring = Keyring::new(&data, &here::home()?);
     let finder = Finder::start(album, ring, &lookups, |ticket, found| later(move |w| w.found(ticket, found)));
-    let sounds = Sounds::none();
+    let is_silent = pose.shot.is_some() || pose.measure.is_some();
+    let sounds = if is_silent { Sounds::none() } else { Sounds::new(settings.sounds) };
     let window = Window::new(app.as_weak(), session, settings, loader, pictures, finder, sounds);
     WINDOW.with(|w| *w.borrow_mut() = Some(window));
     with_window(Window::layout);
@@ -155,6 +155,9 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     Timer::single_shot(Duration::from_millis(300), move || {
         if let Some(app) = weak.upgrade() {
             app.set_still(posing);
+            // From here on, the window tells when that changes.
+            let is_in_front = app.get_in_front();
+            with_window(|w| w.front(is_in_front));
         }
     });
 
@@ -183,6 +186,7 @@ fn connect(app: &App) {
         if may_close { CloseRequestResponse::HideWindow } else { CloseRequestResponse::KeepWindowShown }
     });
     app.on_resized(|| later(Window::resized));
+    app.on_fronted(|is_in_front| later(move |w| w.front(is_in_front)));
     let weak = app.as_weak();
     app.on_pressed(move |key| {
         // Escape goes back, and opens the menu where there is nothing to go back to.

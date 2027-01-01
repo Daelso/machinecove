@@ -32,6 +32,9 @@ pub struct Settings {
     /// Look for pictures online.
     #[serde(default = "yes")]
     pub lookups: bool,
+    /// Short sounds for what the user does in the window.
+    #[serde(default = "yes")]
+    pub sounds: bool,
     /// The introduction was finished or skipped.
     #[serde(default)]
     pub introduced: bool,
@@ -54,6 +57,7 @@ impl Default for Settings {
             delete_installers: false,
             picture_folder: None,
             lookups: true,
+            sounds: true,
             introduced: false,
             choices: BTreeMap::new(),
         }
@@ -87,5 +91,24 @@ impl Settings {
             choices: self.choices.clone(),
             ..usual
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sounds_are_on_until_the_user_turns_them_off() {
+        assert!(Settings::default().sounds);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.json");
+        // As an older version wrote it.
+        std::fs::write(&file, r#"{ "version": 1, "folders": ["/games"], "lookups": false }"#).unwrap();
+        let mut settings = Settings::load(&file).unwrap();
+        assert!(settings.sounds && !settings.lookups);
+        settings.sounds = false;
+        settings.save(&file).unwrap();
+        assert!(!Settings::load(&file).unwrap().sounds);
     }
 }

@@ -118,6 +118,9 @@ export component App inherits Window {
     out property <float> units-wide: root.width / u;
     out property <float> units-high: root.height / u;
 
+    // Nothing here has the keyboard while another window is in front.
+    out property <bool> in-front: keys.has-focus || sheet.has-keyboard;
+    callback fronted(bool);
     callback resized();
     callback pressed(string) -> bool;
     callback pointed(int);
@@ -142,6 +145,7 @@ export component App inherits Window {
     preferred-height: 800px;
     changed units-wide => { root.resized(); }
     changed units-high => { root.resized(); }
+    changed in-front => { root.fronted(root.in-front); }
 
     forward-focus: keys;
     keys := FocusScope {

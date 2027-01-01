@@ -180,6 +180,11 @@ impl Window {
         }
     }
 
+    /// Whether the window is the one that the user looks at and that hears the buttons. Otherwise it is silent.
+    pub fn front(&mut self, is_in_front: bool) {
+        self.sounds.front(is_in_front && !self.is_over);
+    }
+
     fn on_button(&mut self, action: Action) -> Option<Moment> {
         if self.is_waiting() {
             if self.busy.as_ref().is_some_and(|wait| wait.can_stop) && action == Action::Back {
@@ -293,6 +298,7 @@ impl Window {
     fn save(&mut self, settings: Settings) {
         self.behind |= settings.folders != self.view.settings.folders;
         let looks_again = settings.lookups && !self.view.settings.lookups;
+        self.sounds.turn(settings.sounds);
         self.view.settings = settings.clone();
         self.session.ask(Ask::Choose(settings));
         if looks_again {
@@ -498,6 +504,8 @@ impl Window {
 
     fn quit(&mut self) {
         self.is_over = true;
+        // The output is let go before anything else happens, such as a trip to Desktop Mode.
+        self.sounds.front(false);
         let _ = slint::quit_event_loop();
     }
 

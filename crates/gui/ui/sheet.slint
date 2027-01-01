@@ -46,6 +46,8 @@ export component Sheet inherits Rectangle {
     callback pointed(int);
     callback typed(string);
     callback left();
+    // While the user types, this has the keyboard.
+    out property <bool> has-keyboard: input.has-focus;
 
     property <float> row-height: 72;
     background: Cove.deep;

@@ -165,6 +165,11 @@ pub mod tests {
             self.cues().into_iter().map(|cue| cue.moment).collect()
         }
 
+        /// Whether any player may have the output now.
+        pub fn is_wanted(&self) -> bool {
+            self.wanted().contains(&true)
+        }
+
         fn wanted(&self) -> Vec<bool> {
             self.0.borrow().iter().map(|(_, wanted)| wanted.load(Ordering::Relaxed)).collect()
         }

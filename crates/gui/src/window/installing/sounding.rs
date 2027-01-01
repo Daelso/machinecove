@@ -118,6 +118,41 @@ fn presses_in_the_panel() {
 }
 
 #[test]
+fn turning_sounds_off_is_silent_and_turning_them_on_is_heard() {
+    let (_world, mut desk) = some_boats();
+    desk.window.open(Page::Settings);
+    desk.window.sounds = desk.ear.sounds();
+    desk.choose("Sounds");
+    assert!(desk.ear.heard().is_empty());
+    desk.window.act(Action::Back);
+    desk.window.act(Action::Menu);
+    desk.window.hear(News::Note { title: "It".into(), text: "is over.".into(), ending: Ending::Well });
+    assert!(desk.ear.heard().is_empty(), "nothing at all from now on");
+    desk.window.open(Page::Settings);
+    desk.choose("Sounds");
+    assert_eq!(desk.ear.heard(), [Moment::On]);
+}
+
+#[test]
+fn a_window_that_is_not_in_front_is_silent() {
+    let (_world, mut desk) = some_boats();
+    desk.window.sounds = desk.ear.sounds();
+    desk.window.front(false);
+    desk.window.act(Action::Menu);
+    desk.window.hear(News::Note { title: "It".into(), text: "is over.".into(), ending: Ending::Well });
+    assert!(desk.ear.heard().is_empty());
+    desk.window.front(true);
+    desk.window.act(Action::Back);
+    assert_eq!(desk.ear.heard(), [Moment::Back]);
+    assert!(desk.ear.is_wanted());
+    desk.window.hear(News::Leave);
+    assert!(!desk.ear.is_wanted(), "the output is let go before the trip to Desktop Mode");
+    desk.window.front(true);
+    desk.window.act(Action::Menu);
+    assert!(desk.ear.heard().is_empty());
+}
+
+#[test]
 fn what_each_row_does_is_what_is_heard() {
     let (world, mut desk) = some_boats();
     let key = at_the_game(&mut desk).key;

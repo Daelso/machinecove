@@ -263,7 +263,7 @@ fn main_menu(view: &View) -> Sheet {
         rows.push(Row::new("Take back the last change", listed(&view.undo), Act::Open(Page::Undo)));
     }
     let is_gone = !view.missing.is_empty() && !view.settings.remove_missing;
-    let detail = if is_gone { "The folder of a game is gone" } else { "Pictures, Proton and saves" };
+    let detail = if is_gone { "The folder of a game is gone" } else { "Sounds, pictures, Proton and saves" };
     rows.push(Row::new("Settings", detail, Act::Open(Page::Settings)));
     if !view.own_entry {
         rows.push(Row::new("Put MachineCove in Steam", "Opens it from Gaming Mode", Act::Open(Page::AddSelf)));
@@ -279,6 +279,9 @@ fn main_menu(view: &View) -> Sheet {
 }
 
 fn settings_page(view: &View) -> Sheet {
+    let on = view.settings.sounds;
+    let detail = if on { "When you move, choose and go back" } else { "Off" };
+    let mut rows = vec![Row::switch("Sounds", detail, on, save(&view.settings, 0, |s| s.sounds = !on))];
     let on = view.settings.lookups;
     let detail = match (on, view.has_key) {
         (true, true) => "Titles go to Steam and SteamGridDB",
@@ -286,7 +289,7 @@ fn settings_page(view: &View) -> Sheet {
         (false, _) => "Off. New games get painted ones",
     };
     let act = save(&view.settings, 0, |s| s.lookups = !on);
-    let mut rows = vec![Row::switch("Look for pictures online", detail, on, act)];
+    rows.push(Row::switch("Look for pictures online", detail, on, act));
     let key = if view.has_key { "In use" } else { "For more pictures" };
     rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
     let proton = tool_name(&view.tools, &view.settings.options().tool);
@@ -827,6 +830,7 @@ mod tests {
     #[test]
     fn settings_have_what_there_is_to_set() {
         let all = [
+            "Sounds",
             "Look for pictures online",
             "SteamGridDB key",
             "Proton for new games",
@@ -862,9 +866,9 @@ mod tests {
         let mut v = full_view();
         assert_eq!(detail(&v), "The folder of a game is gone");
         v.settings.remove_missing = true;
-        assert_eq!(detail(&v), "Pictures, Proton and saves", "it is looked after already");
+        assert_eq!(detail(&v), "Sounds, pictures, Proton and saves", "it is looked after already");
         (v.settings.remove_missing, v.missing) = (false, vec![]);
-        assert_eq!(detail(&v), "Pictures, Proton and saves");
+        assert_eq!(detail(&v), "Sounds, pictures, Proton and saves");
     }
 
     #[test]
@@ -878,7 +882,7 @@ mod tests {
             let count = |is: fn(&Mark) -> bool| rows.iter().filter(|r| is(&r.mark)).count();
             (count(|m| matches!(m, Mark::Switch(_))), count(|m| matches!(m, Mark::Pick(_))))
         };
-        assert_eq!(kinds(&Page::Settings), (3, 0), "looking online, installers, missing games");
+        assert_eq!(kinds(&Page::Settings), (4, 0), "sounds, looking online, installers, missing games");
         assert_eq!(kinds(&Page::Launch(key.clone())), (5, 0));
         for (page, several) in [
             (Page::Proton(None), 3),
@@ -912,6 +916,19 @@ mod tests {
             assert_eq!((row.mark.on(), row.detail.as_str()), (Some(on), detail));
             let (settings, back) = saved(row);
             assert_eq!((settings.delete_installers, back), (!on, 0));
+            v.settings = settings.clone();
+        }
+    }
+
+    #[test]
+    fn sounds_can_be_turned_off_and_on() {
+        let mut v = view(entry(State::Managed, true));
+        for on in [true, false, true] {
+            let s = sheet(&Page::Settings, &v).unwrap();
+            let detail = if on { "When you move, choose and go back" } else { "Off" };
+            assert_eq!((s.rows[0].mark, s.rows[0].detail.as_str()), (Mark::Switch(on), detail));
+            let (settings, back) = saved(&s.rows[0]);
+            assert_eq!((settings.sounds, back), (!on, 0));
             v.settings = settings.clone();
         }
     }
