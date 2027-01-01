@@ -7,6 +7,7 @@ use crate::session::{Entry, Game, State, View, name, start_of, tool_name};
 use machinecove_core::launch::{self, Stand, Switch};
 use machinecove_engine::art::{Look, Match, Pick};
 use machinecove_engine::errand::Errand;
+use machinecove_engine::installs::read::Refusal;
 use machinecove_engine::plan::Choice;
 use machinecove_engine::settings::Settings;
 use std::path::{Path, PathBuf};
@@ -289,6 +290,9 @@ fn game(entry: &Entry, view: &View) -> Sheet {
     let include = |yes| Act::Save(Box::new(choose(&view.settings, &game.place, |c| c.include = Some(yes))), 1);
     sheet.rows.extend(installs::row(entry));
     if entry.state == State::NotReady {
+        if entry.about == Refusal::Copying.to_string() {
+            sheet.text = installs::still_copying();
+        }
         sheet.rows.push(Row::new("Look again", "", Act::Scan));
         return sheet;
     }
@@ -672,6 +676,18 @@ mod tests {
         assert_eq!(sheet(&Page::Game("gone".into()), &view(entry(State::Waiting, true))), None);
         assert_eq!(sheet(&Page::Game(key), &view(entry(State::Installer, false))), None);
         assert_eq!(sheet(&Page::Proton(Some("gone".into())), &view(entry(State::Waiting, true))), None);
+    }
+
+    #[test]
+    fn what_is_still_copying_says_when_it_goes_on() {
+        let page = |about: &str| {
+            let one = Entry { about: about.into(), ..entry(State::NotReady, false) };
+            sheet(&Page::Game(one.key.clone()), &view(one)).unwrap()
+        };
+        let s = page("Still copying");
+        assert!(s.text.starts_with("Still copying.\n\nMachineCove looks again by itself."), "{}", s.text);
+        assert_eq!(labels(&s), ["Look again"]);
+        assert_eq!(page("Installing").text, "Installing");
     }
 
     #[test]

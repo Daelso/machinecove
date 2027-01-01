@@ -734,6 +734,14 @@ fn languages(choice: &Choice, view: &View) -> Sheet {
     page("Which language?", text, rows)
 }
 
+/// What the page of something says that is still being copied.
+pub fn still_copying() -> String {
+    format!(
+        "{}\n\nMachineCove looks again by itself. It can go on once nothing has changed for a minute.",
+        sentence(&Refusal::Copying.to_string())
+    )
+}
+
 fn refused(title: String, refusal: &Refusal) -> Sheet {
     let mut text = sentence(&refusal.to_string());
     let mut rows = vec![Row::new("Look again", "", Act::Scan), back("Back")];
@@ -743,7 +751,7 @@ fn refused(title: String, refusal: &Refusal) -> Sheet {
             rows.remove(0);
         }
         Refusal::Copying => {
-            text += "\n\nMachineCove looks again by itself. It can go on once nothing has changed for a minute.";
+            text = still_copying();
         }
         Refusal::PartMissing(_) | Refusal::Damaged(_) => {}
     }

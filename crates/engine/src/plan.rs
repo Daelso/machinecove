@@ -807,7 +807,7 @@ impl Planner<'_> {
 fn not_ready(verdict: &Verdict) -> Option<String> {
     match verdict {
         Verdict::NeedsInstalling => Some(Refusal::NotGog.to_string()),
-        Verdict::StillCopying(_) => Some("Still copying".into()),
+        Verdict::StillCopying(_) => Some(Refusal::Copying.to_string()),
         Verdict::Installing => Some("Installing".into()),
         Verdict::Interrupted => Some("Installing was interrupted".into()),
         _ => None,
