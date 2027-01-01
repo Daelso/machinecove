@@ -20,6 +20,7 @@ Point MachineCove at the folder that holds your games and it does those steps fo
   sure.
 - **Sets title, pictures and Proton version.** Cover, banner, logo and icon come from Steam's store, from the game
   itself, or from SteamGridDB with your own key. You can also choose the cover. What nobody has gets painted.
+- **Installs games from GOG.** Copy GOG's offline installer into your folder, and MachineCove unpacks the game and its DLC.
 - **Needs only a controller.** You can add games straight from Gaming Mode.
 - **Backs up saves.** Press Y on a game to back up its saves or to go back to an earlier backup.
 - **Is careful with Steam's files.** You see every change first, a backup is made, and the last change can be taken
@@ -31,6 +32,7 @@ The goal is simple: a game you copied to your machine should be as easy to start
 
 - It never changes, moves or deletes your games. It touches their saves only when you restore a save backup, and it
   makes a copy of the present ones first.
+- It never runs an installer. It deletes one only if you turn that on, and only after it has checked the game.
 - It leaves shortcuts you made yourself alone, unless you ask it to manage one.
 - It does not download games, and has nothing to do with DRM or licence checks. It is for games you already have.
 - It handles Windows games with an `.exe`. Emulators, emulated games and recompiled ports are skipped, because other
@@ -91,6 +93,8 @@ A short introduction takes you through the setup:
    ├── Star Harbour/
    └── Tiny Farm/
    ```
+
+   Installers from GOG can lie beside them.
 2. **Check Proton.** Proton Experimental is a good start. If it is missing, Steam can install it from here.
 3. **Put MachineCove in Steam**, on the last page. From then on you can open it in Gaming Mode.
 
@@ -104,7 +108,7 @@ below it.
 | Controller | Keyboard | |
 |---|---|---|
 | D-pad | Arrow keys | Look around |
-| A | Enter | Tick a game, or leave it out |
+| A | Enter | Tick a game, or leave it out. On an installer: open its page |
 | Y | O | Change title, cover, program, Proton or launch options, and back up saves |
 | X | X | Add the ticked games to Steam |
 | ☰ | Esc | Menu |
@@ -120,6 +124,25 @@ Steam, and would reset it.
 store does not have, and lets you choose among covers. Copy your free API key from steamgriddb.com (Preferences → API)
 into a text file called `steamgriddb.txt`, and put it in your home folder. MachineCove finds it, tests it, stores it
 where only you can read it, and deletes the text file.
+
+## Install games from GOG
+
+GOG calls them offline backup installers: a `setup_….exe`, and for larger games some `.bin` files too. Copy all of them
+into your games folder, loose or in a folder of their own, and the installers of the DLC as well. Then press **A** on the
+installer.
+
+- **The page shows everything first:** the folder, the size and the free space, the language, the DLC, and whether the
+  game may not start. Choose **Install**. When the game is there, add it to Steam like any other. **B** cancels, and
+  what was unpacked so far is removed.
+- **The installer is unpacked, never run.** So nothing is set up in Windows. Most games do not need that, but some
+  older ones may not start without it. The page warns you if the installer would have done more.
+- **DLC goes in only together with its game.** MachineCove cannot add it to an installed game yet, so copy it before
+  you install.
+- **It cannot put a newer version over an installed game yet.** The page says how to change the version by hand.
+- **The installer stays,** unless you turn on Menu → Delete installers after installing, or the same switch on the
+  page. Before it deletes anything, MachineCove reads every file of the game back from the drive and compares it. If
+  anything is wrong, or the installer has changed, it stays.
+- **Only installers from GOG work,** and not quite all of them. If one does not, its page says why.
 
 ## Back up saves
 
@@ -162,9 +185,12 @@ next start.
   **Launch options**, "Older graphics mode" helps some games that stay black, and "Write a log file" shows what went
   wrong. Some games need extra parts of Windows, which MachineCove does not install.
 - **Mods do not load.** Turn on **Y** → Launch options → "Load mods from the game folder".
-- **Needs installing.** Only an installer was found. MachineCove never runs one. Install the game first, then point
-  MachineCove at the installed folder.
-- **Not ready.** Files are still arriving, or changed less than a minute ago.
+- **Needs installing, and is not from GOG.** MachineCove can only unpack GOG's installers. Install the game on a Windows
+  PC, and copy its folder to your games folder instead.
+- **A part is missing.** An installer from GOG needs all its `.bin` files beside it. Copy the one that the page names.
+- **Installing was interrupted.** The power went, for example. The page of the game says what is left, and nothing is
+  deleted until you decide.
+- **Not ready, or still copying.** Files are still arriving, or changed less than a minute ago.
 - **Take back the last change.** Menu → Take back the last change. Everything you did in Steam since then stays.
 - **Go back to an older backup of Steam's files.** `machinecove restore` lists the last ten. This has nothing to do with
   saves. It puts back Steam's complete files, so it
@@ -213,7 +239,7 @@ cargo test --workspace                       # uses pretend Steam folders, never
 | Folder | What it does |
 |---|---|
 | `crates/core` | Finding programs and titles, and Steam's file formats. No file access |
-| `crates/engine` | Scanning, planning, applying, backups, saves, pictures, updates |
+| `crates/engine` | Scanning, planning, applying, installing, backups, saves, pictures, updates |
 | `crates/gui` | The window |
 | `crates/cli` | The program and its commands |
 | `packaging` | Installer, AppImage, Flatpak and the website |
@@ -222,4 +248,4 @@ cargo test --workspace                       # uses pretend Steam folders, never
 
 [GPL-3.0-or-later](LICENSE). The Barlow fonts are under the SIL Open Font License. `vendor/inno` is a changed copy of
 [inno](https://github.com/russellbanks/inno), under the MIT license or the Apache License 2.0. MachineCove is not
-connected to Valve, Steam or SteamGridDB.
+connected to Valve, Steam, GOG or SteamGridDB.
