@@ -1,0 +1,11 @@
+[Flatpak Ref]
+Title=MachineCove
+Name=io.github.daelso.machinecove
+Branch=stable
+Url=https://daelso.github.io/machinecove/repo/
+SuggestRemoteName=machinecove
+Homepage=https://github.com/Daelso/machinecove
+Icon=https://raw.githubusercontent.com/Daelso/machinecove/main/crates/engine/art/icon.png
+RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
+IsRuntime=false
+GPGKey=mDMEazW43RYJKwYBBAHaRw8BAQdARg4exC2Q74/qMOqf7baH/cWa8yEDRQ2drRZjqNkqnf60E01hY2hpbmVDb3ZlIEZsYXRwYWuIkAQTFggAOBYhBH+ofokK+S4DF7y4MQugQdWKgEiZBQJrNbjdAhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEAugQdWKgEiZG5IBAIigL31TdlWm/CJPPQ4LE1Jrp+yQ7NniuzJkQQiGvdGlAQCI/4jt4T+0Yn1tCZCOaZDoBinyA88i3nS/jbtoeQq4Bw==

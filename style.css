@@ -1,0 +1,245 @@
+/* The page is the cove from the side: air, the waterline, then down to the seabed. Colours are those of the
+   program (crates/gui/ui/look.slint). */
+
+@font-face { font-family: "Barlow Condensed"; font-weight: 700; font-display: swap; src: url(fonts/BarlowCondensed-Bold.ttf); }
+@font-face { font-family: Barlow; font-weight: 500; font-display: swap; src: url(fonts/Barlow-Medium.ttf); }
+@font-face { font-family: Barlow; font-weight: 600; font-display: swap; src: url(fonts/Barlow-SemiBold.ttf); }
+
+:root {
+    --air: #1c4650;
+    --water: #0f2c35;
+    --deep: #0a2129;
+    --bed: #0c262e;
+    --foam: #8fc1c2;
+    --text: #eef6f4;
+    --quiet: #b3cccc;
+    --lamp: #ffcb47;
+    --on-lamp: #1a2a2e;
+    --cover: 140px;
+    --gap: 16px;
+    --tall: calc(var(--cover) * 1.5);
+    --shelf: 96px; /* from the waterline to the covers in Steam */
+    --chain: 6vw; /* from the right edge to the middle of the anchor chain */
+    --foot: 84px; /* the seabed below the picture, for the footer */
+}
+
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; background: var(--bed); }
+body { background: var(--air); color: var(--text); font: 500 19px/1.55 Barlow, sans-serif; overflow-x: hidden; }
+.wide { width: min(1120px, 100% - 48px); margin-inline: auto; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+p, dd, label span { text-wrap: pretty; }
+h1, h2, h3 { font-family: "Barlow Condensed", sans-serif; font-weight: 700; text-wrap: balance; }
+h1 { font-size: clamp(3.3rem, 7.4vw, 6rem); line-height: .92; letter-spacing: -.01em; }
+h2 { font-size: clamp(2.5rem, 4.6vw, 3.75rem); line-height: 1; }
+h3 { font-size: 1.75rem; line-height: 1.15; }
+h4 { font-size: 1rem; font-weight: 600; }
+a { color: var(--lamp); text-underline-offset: .2em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 3px; }
+:focus-visible { outline: 4px solid var(--lamp); outline-offset: 4px; }
+
+.go {
+    display: inline-block; padding: 15px 26px; border-radius: 8px;
+    background: var(--lamp); color: var(--on-lamp); font-size: 1.2rem; font-weight: 600; text-decoration: none;
+}
+.go:hover { background: #ffd970; }
+.go:focus-visible { outline-color: var(--text); }
+kbd {
+    display: inline-grid; place-items: center; width: 1.75em; height: 1.75em; border-radius: 50%;
+    background: var(--air); color: var(--text); font: 600 .85em/1 Barlow, sans-serif;
+}
+
+/* Air */
+
+.air { position: relative; z-index: 1; border-bottom: 3px solid var(--foam); }
+.sky { position: absolute; inset: 0; overflow: hidden; }
+.sky svg { position: absolute; bottom: 0; }
+.sky .stars { top: 0; width: 100%; height: 230px; }
+.sky .moon { left: 64%; top: 84px; bottom: auto; width: 210px; }
+.sky .left { left: 0; width: max(47%, 520px); }
+.sky .right { right: 0; width: max(38%, 420px); }
+/* The anchor chain hangs from the bow, so the ship keeps its place by the chain. */
+.sky .ship { width: 470px; right: calc(var(--chain) - 100px); transform-origin: 45% 100%; animation: settle 5s ease-out; }
+
+header { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
+.name {
+    color: var(--text); font: 700 2rem/1 "Barlow Condensed", sans-serif; text-decoration: none;
+}
+nav { display: flex; gap: 30px; }
+nav a { color: var(--text); font-weight: 600; text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+
+.pitch { position: relative; padding: 34px 0 40px; }
+.pitch h1 { max-width: 9.6em; }
+.pitch p { max-width: 33em; margin: 26px 0; font-size: 1.15rem; text-wrap: balance; }
+.act { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; }
+.act span { max-width: 17em; color: var(--quiet); font-size: 1rem; line-height: 1.35; }
+
+/* The games float with the band of their hull in the water, and sink into Steam. */
+
+.try { position: relative; }
+.bar {
+    display: flex; align-items: center; justify-content: space-between; min-height: 48px; margin-bottom: 16px;
+    max-width: calc(var(--cover) * 5 + var(--gap) * 4);
+}
+.bar p { font: 700 2rem/1 "Barlow Condensed", sans-serif; }
+#add {
+    display: flex; align-items: center; gap: 10px; padding: 8px 18px 8px 8px; border: 0; border-radius: 99px;
+    background: var(--text); color: var(--on-lamp); font: 600 1.05rem/1.2 Barlow, sans-serif; cursor: pointer;
+}
+#add[hidden] { display: none; }
+#add:hover { background: #fff; }
+#add:disabled { opacity: .55; cursor: default; }
+.fleet, .slots { display: grid; grid-template-columns: repeat(5, var(--cover)); gap: var(--gap); padding: 0; list-style: none; }
+.fleet { margin-bottom: calc(var(--tall) * -.2); }
+.hull {
+    position: relative; display: block; width: 100%; height: var(--tall); padding: 12px; border: 0;
+    background: linear-gradient(var(--paint) 80%, var(--ink) 80% 82.5%, var(--band) 82.5%);
+    color: var(--ink); font: 700 calc(var(--cover) * .225)/.95 "Barlow Condensed", sans-serif; text-align: left;
+    cursor: pointer; transform-origin: 50% 80%; animation: settle 3.6s ease-out calc(var(--i, 0) * -90ms);
+    transition: translate 1.15s cubic-bezier(.55, 0, .25, 1) calc(var(--i, 0) * 110ms), rotate .3s;
+    display: flex; align-items: flex-start;
+}
+.hull:hover { rotate: -1.5deg; }
+.hull:focus-visible { outline-offset: 5px; }
+.hull::after {
+    content: ""; position: absolute; right: 7px; bottom: 5px; width: 25px; height: 25px; border-radius: 50%;
+    border: 3px solid var(--text); background: var(--deep);
+}
+.hull[aria-pressed=true]::after {
+    border: 0; background: var(--lamp) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-7 -9 32 32' fill='none' stroke='%231a2a2e' stroke-width='3.5'%3E%3Cpath d='M1.5 7 6.5 12 16.5 2'/%3E%3C/svg%3E");
+}
+.hull.sunk { translate: 0 calc(var(--tall) * .8 + var(--shelf) + 3px); rotate: 0deg; cursor: default; }
+.hull.sunk::after { display: none; }
+/* Water in front of whatever is in it. */
+.air::after {
+    content: ""; position: absolute; top: calc(100% + 3px); left: 0; right: 0; height: calc(var(--tall) + var(--shelf) + 8px);
+    background: var(--water); opacity: .24; pointer-events: none;
+}
+@keyframes settle {
+    0% { transform: translateY(-9px) rotate(-2.4deg); }
+    22% { transform: translateY(7px) rotate(1.8deg); }
+    45% { transform: translateY(-4px) rotate(-1.1deg); }
+    68% { transform: translateY(2px) rotate(.5deg); }
+    100% { transform: none; }
+}
+
+/* Water */
+
+.sea { position: relative; background: linear-gradient(var(--bed), var(--bed)) bottom / 100% calc(var(--foot) + 2px) no-repeat, linear-gradient(var(--water), var(--deep) 75%); }
+.sea > .wide { position: relative; }
+.sea::after {
+    content: ""; position: absolute; inset: auto 0 var(--foot); height: 49.75vw; z-index: 0;
+    background: url(pictures/deep.svg) -9vw bottom / 109vw auto no-repeat; transform: scaleX(-1); pointer-events: none;
+}
+.sea > :not(.chain) { z-index: 1; }
+.chain {
+    position: absolute; top: 0; bottom: calc(49.6vw + var(--foot)); right: calc(var(--chain) - 1.035vw); width: 2.07vw;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 34' fill='none' stroke='%231c434d' stroke-width='3'%3E%3Cellipse cx='12' cy='8.5' rx='4.5' ry='9'/%3E%3Cellipse cx='12' cy='25.5' rx='2' ry='9'/%3E%3C/svg%3E") bottom / 100% auto repeat-y;
+}
+.sky .chain { top: auto; bottom: 0; height: 84px; filter: brightness(.68); }
+.shelf { height: calc(var(--shelf) + var(--tall)); }
+.shelf p { padding-top: 58px; font-size: 1.15rem; font-weight: 600; line-height: 1.4; }
+.slots { position: absolute; top: var(--shelf); }
+.slots i { height: var(--tall); border: 2px solid #1c434d; }
+
+section { scroll-margin-top: 40px; }
+.sea section { padding-top: clamp(96px, 12vw, 170px); }
+.sea section > h2 + .lead { margin-top: 18px; }
+.lead { max-width: 38em; }
+
+.find { display: grid; grid-template-columns: 1fr 1.1fr; gap: 40px 72px; align-items: center; }
+.find h2 + p { margin: 20px 0 14px; }
+.folder { background: var(--deep); padding: 26px 28px 28px; }
+.folder ul { padding: 0; margin: 14px 0 22px; list-style: none; }
+.folder li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 20px; padding: 11px 16px; border: 4px solid transparent; }
+.folder b { font-weight: 600; }
+.folder li:not(.found) b { color: var(--quiet); text-decoration: line-through; text-decoration-color: var(--foam); }
+.folder li span, .path { color: var(--quiet); }
+.folder .found { border-color: var(--lamp); background: var(--water); }
+.path { padding: 0 20px; overflow-wrap: anywhere; }
+.becomes { padding: 0 20px; }
+.becomes strong { display: block; font: 700 2.1rem/1.1 "Barlow Condensed", sans-serif; }
+
+.look { display: grid; grid-template-columns: 350px 1fr; gap: 0 36px; }
+.look h2, .look .lead { grid-column: 1 / -1; }
+fieldset { min-width: 0; margin-top: 40px; padding: 0; border: 0; display: grid; align-content: space-between; gap: 8px; }
+.look label { position: relative; display: block; padding: 14px 18px; border: 4px solid transparent; cursor: pointer; line-height: 1.35; }
+.look input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.look b { display: block; font-size: 1.2rem; font-weight: 600; }
+.look label span { color: var(--quiet); font-size: 1rem; }
+.look label:hover { background: #12343e; }
+.look label:has(:checked) { border-color: var(--lamp); background: #12343e; }
+.look label:has(:focus-visible) { outline: 3px solid var(--text); outline-offset: 2px; }
+.screen { display: grid; margin-top: 40px; border: 3px solid var(--foam); background: var(--water); }
+.screen img { grid-area: 1 / 1; display: block; width: 100%; height: auto; opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; }
+.look:has([value=games]:checked) .games,
+.look:has([value=options]:checked) .options,
+.look:has([value=confirm]:checked) .confirm,
+.look:has([value=introduction]:checked) .introduction { opacity: 1; visibility: visible; }
+
+.trip ol { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px; margin-top: 40px; padding: 0; list-style: none; }
+.trip li { padding-top: 22px; border-top: 3px solid var(--foam); }
+.trip h3 { display: flex; align-items: center; gap: 8px; min-height: 1.75em; }
+.trip kbd { font-size: 1.15rem; }
+.trip li p, .alone dd { margin-top: 6px; color: var(--quiet); }
+
+.alone { display: grid; grid-template-columns: 1fr 2.4fr; gap: 32px 72px; }
+.alone dl { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 48px; }
+.alone dt { font-size: 1.2rem; font-weight: 600; }
+
+.ways { display: grid; grid-template-columns: 1.15fr 1fr; margin-top: 40px; background: var(--deep); }
+.easy, .others { min-width: 0; padding: 36px; }
+.easy { background: var(--air); }
+.ways p { margin-top: 8px; }
+.easy .go { margin: 24px 0 8px; }
+.easy h4 { margin-top: 28px; }
+.others h3:not(:first-child) { margin-top: 34px; }
+.small { color: var(--quiet); font-size: 1rem; }
+.small em { font-style: normal; color: var(--text); }
+.command { display: flex; align-items: stretch; margin-top: 12px; background: var(--deep); }
+.others .command { background: var(--water); }
+code { flex: 1; min-width: 0; padding: 13px 16px; overflow-x: auto; white-space: nowrap; font: 15px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; scrollbar-width: thin; scrollbar-color: var(--foam) transparent; }
+.command button { min-width: 84px; padding: 0 16px; border: 0; background: var(--foam); color: var(--on-lamp); font: 600 1rem Barlow, sans-serif; cursor: pointer; }
+.command button:hover { background: var(--text); }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 40px; min-height: calc(var(--foot) + clamp(200px, 27vw, 480px)); padding: clamp(224px, calc(27vw + 24px), 504px) 0 0; color: var(--quiet); font-size: 1rem; }
+footer a { margin-right: 22px; color: var(--text); }
+
+@media (max-width: 1230px) {
+    :root { --cover: 124px; }
+    .sky .ship { width: 390px; right: -10px; }
+    .chain { display: none; }
+    .sea::after { height: 420px; background-size: 920px auto; background-position: left bottom; }
+}
+@media (max-width: 960px) {
+    .find, .alone, .look, .ways { grid-template-columns: minmax(0, 1fr); }
+    .trip ol { grid-template-columns: 1fr 1fr; }
+    .look .screen { order: 1; margin-top: 28px; }
+    .look fieldset { order: 2; margin-top: 16px; grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 760px) {
+    :root { --cover: min(140px, (100vw - 48px - 24px) / 3); --gap: 12px; --foot: 150px; }
+    body { font-size: 18px; }
+    header { padding: 14px 0; }
+    .name { font-size: 1.7rem; }
+    nav { gap: 18px; }
+    nav a:first-child { display: none; }
+    .pitch { padding: 22px 0 30px; }
+    .sky .moon { left: auto; right: -34px; top: 54px; width: 150px; }
+    .sky .ship { width: 300px; right: -40px; }
+    .fleet, .slots { grid-template-columns: repeat(3, var(--cover)); }
+    .fleet li:nth-child(n + 4), .slots i:nth-child(n + 4) { display: none; }
+    .bar { max-width: none; flex-wrap: wrap; gap: 10px; }
+    .bar p { font-size: 1.6rem; }
+    #add { padding-right: 14px; font-size: 1rem; white-space: nowrap; }
+    .hull { padding: 9px; }
+    .trip ol, .alone dl, .look fieldset { grid-template-columns: minmax(0, 1fr); }
+    .folder { padding: 20px 8px; }
+    .easy, .others { padding: 26px 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, ::before, ::after { animation: none !important; transition: none !important; }
+}
