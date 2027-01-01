@@ -5,7 +5,7 @@ use super::*;
 use crate::installs::Together;
 use crate::session::Core;
 use machinecove_engine::album::Album;
-use machinecove_engine::installs::{Decision, Done, Order};
+use machinecove_engine::installs::{Case, Decision, Done, Order, Unsettled, WorkCopy};
 use machinecove_engine::key::Keyring;
 use machinecove_engine::steam::Steam;
 use machinecove_engine::web::Lookups;
@@ -631,6 +631,35 @@ fn an_older_message_stays_below_a_newer_one() {
     desk.says("That did not work", "Steam did not close.");
     desk.choose("OK");
     assert!(desk.window.pages.is_empty());
+}
+
+#[test]
+fn the_lamp_stays_on_its_row_when_something_to_decide_comes_to_the_top_of_the_menu() {
+    let world = World::new(&cave());
+    let mut desk = world.opened();
+    desk.window.hear(News::Installs(Box::new(InstallsNews::Unsettled(vec![]))));
+    desk.window.open(Page::Main);
+    let lit = |desk: &Desk| desk.window.sheet.rows[desk.window.pages[0].1].label.clone();
+    assert_eq!(lit(&desk), "Look for new games");
+    let what = Case::Leftover(WorkCopy { place: world.work(), bytes: 5000 });
+    let one = Unsettled { id: ID.into(), title: TITLE.into(), place: world.place(), what };
+    desk.window.hear(News::Installs(Box::new(InstallsNews::Unsettled(vec![one]))));
+    assert_eq!(desk.labels()[..2], ["An unfinished copy is left", "Look for new games"]);
+    assert_eq!(lit(&desk), "Look for new games");
+}
+
+#[test]
+fn a_choice_in_the_settings_comes_back_to_the_settings() {
+    let world = World::new(&cave());
+    let mut desk = world.opened();
+    desk.window.open(Page::Main);
+    desk.choose("Settings");
+    desk.choose("Proton for new games");
+    let first = desk.window.sheet.rows.iter().position(|row| matches!(row.act, Act::Save(..))).unwrap();
+    desk.window.choose(first);
+    assert_eq!(desk.page(), Some(&Page::Settings));
+    desk.window.act(Action::Back);
+    assert_eq!(desk.page(), Some(&Page::Main));
 }
 
 #[test]

@@ -161,7 +161,7 @@ impl Desk {
 /// For a page, instead of a technical reason.
 fn plain(why: &str) -> String {
     if why.contains("turned off") {
-        return "Looking online is off in the menu".into();
+        return "Looking online is off in the settings".into();
     }
     let offline = why.contains("download failed") || why.contains("OFFLINE");
     if offline { "Cannot be reached right now".into() } else { why.to_string() }

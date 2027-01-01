@@ -18,6 +18,8 @@ pub const MEDIA: &str = "/run/media";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Main,
+    /// What is set once and then stays.
+    Settings,
     /// One page of the introduction.
     Intro(Stop),
     /// Steam is missing, so there is nothing to show.
@@ -142,6 +144,7 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
     let find = |key: &str| view.entries.iter().find(|e| e.key == key);
     Some(match page {
         Page::Main => main_menu(view),
+        Page::Settings => settings_page(view),
         Page::Intro(stop) => intro::sheet(*stop, view),
         Page::NoSteam => no_steam(view)?,
         // A program that was still arriving may turn out to be an installer, which has a page of its own.
@@ -251,45 +254,17 @@ fn main_menu(view: &View) -> Sheet {
         [one] => name(one),
         many => format!("{} folders", many.len()),
     };
-    let mut rows = vec![
-        Row::new("Games folders", folders, Act::Open(Page::Folders)),
-        Row::new("Look for new games", "", Act::Scan),
-        Row::new("Proton for new games", tool_name(&view.tools, &view.settings.options().tool), {
-            Act::Open(Page::Proton(None))
-        }),
-    ];
-    if view.users.len() > 1 {
-        let user = view.users.iter().find(|(id, _)| *id == view.user).map(|(_, n)| n.clone()).unwrap_or_default();
-        rows.push(Row::new("Steam account", user, Act::Open(Page::Accounts)));
-    }
-    if !view.missing.is_empty() || view.settings.remove_missing {
-        let on = view.settings.remove_missing;
-        let detail = if view.missing.is_empty() { "On".into() } else { format!("Missing: {}", listed(&view.missing)) };
-        rows.push(Row::switch(
-            "Take out games whose folder is gone",
-            detail,
-            on,
-            save(&view.settings, 0, |s| s.remove_missing = !on),
-        ));
-    }
-    let on = view.settings.delete_installers;
-    let act = save(&view.settings, 0, |s| s.delete_installers = !on);
-    let detail = if on { "Only once the game is complete" } else { "Off. They stay where they are" };
-    rows.push(Row::switch("Delete installers after installing", detail, on, act));
-    let on = view.settings.lookups;
-    let detail = match (on, view.has_key) {
-        (true, true) => "Titles go to Steam and SteamGridDB",
-        (true, false) => "Titles go to Steam's store",
-        (false, _) => "Off. New games get painted ones",
-    };
-    rows.push(Row::switch("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
-    let key = if view.has_key { "In use" } else { "For more pictures" };
-    rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
-    rows.extend(installs::menu_rows(view));
-    rows.extend(saves::menu_rows(view));
+    // What needs a decision comes first.
+    let mut rows = installs::menu_rows(view);
+    rows.extend(saves::unfinished_rows(view));
+    rows.push(Row::new("Look for new games", "", Act::Scan));
+    rows.push(Row::new("Games folders", folders, Act::Open(Page::Folders)));
     if !view.undo.is_empty() {
         rows.push(Row::new("Take back the last change", listed(&view.undo), Act::Open(Page::Undo)));
     }
+    let is_gone = !view.missing.is_empty() && !view.settings.remove_missing;
+    let detail = if is_gone { "The folder of a game is gone" } else { "Pictures, Proton and saves" };
+    rows.push(Row::new("Settings", detail, Act::Open(Page::Settings)));
     if !view.own_entry {
         rows.push(Row::new("Put MachineCove in Steam", "Opens it from Gaming Mode", Act::Open(Page::AddSelf)));
     }
@@ -301,6 +276,37 @@ fn main_menu(view: &View) -> Sheet {
     ));
     rows.push(Row::new("Close MachineCove", "", Act::Quit));
     Sheet { title: "Menu".into(), text: String::new(), rows }
+}
+
+fn settings_page(view: &View) -> Sheet {
+    let on = view.settings.lookups;
+    let detail = match (on, view.has_key) {
+        (true, true) => "Titles go to Steam and SteamGridDB",
+        (true, false) => "Titles go to Steam's store",
+        (false, _) => "Off. New games get painted ones",
+    };
+    let act = save(&view.settings, 0, |s| s.lookups = !on);
+    let mut rows = vec![Row::switch("Look for pictures online", detail, on, act)];
+    let key = if view.has_key { "In use" } else { "For more pictures" };
+    rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
+    let proton = tool_name(&view.tools, &view.settings.options().tool);
+    rows.push(Row::new("Proton for new games", proton, Act::Open(Page::Proton(None))));
+    let on = view.settings.delete_installers;
+    let act = save(&view.settings, 0, |s| s.delete_installers = !on);
+    let detail = if on { "Only once the game is complete" } else { "Off. They stay where they are" };
+    rows.push(Row::switch("Delete installers after installing", detail, on, act));
+    if !view.missing.is_empty() || view.settings.remove_missing {
+        let on = view.settings.remove_missing;
+        let detail = if view.missing.is_empty() { "On".into() } else { format!("Missing: {}", listed(&view.missing)) };
+        let act = save(&view.settings, 0, |s| s.remove_missing = !on);
+        rows.push(Row::switch("Take out games whose folder is gone", detail, on, act));
+    }
+    rows.extend(saves::settings_rows(view));
+    if view.users.len() > 1 {
+        let user = view.users.iter().find(|(id, _)| *id == view.user).map(|(_, n)| n.clone()).unwrap_or_default();
+        rows.push(Row::new("Steam account", user, Act::Open(Page::Accounts)));
+    }
+    Sheet { title: "Settings".into(), text: String::new(), rows }
 }
 
 fn game(entry: &Entry, view: &View) -> Sheet {
@@ -678,6 +684,7 @@ mod tests {
                 let v = view(entry(state, ticked));
                 for page in [
                     Page::Main,
+                    Page::Settings,
                     Page::Intro(Stop::Folder),
                     Page::Game(key.clone()),
                     Page::Rename(key.clone()),
@@ -786,6 +793,80 @@ mod tests {
         assert!(s.text.contains("-mine") && !s.text.contains("-ours") && labels(&s) == ["Back"]);
     }
 
+    /// Everything that the two pages can have, except what needs a decision.
+    fn full_view() -> View {
+        let mut v = view(entry(State::Managed, true));
+        v.missing = vec!["Elk".into()];
+        v.users = vec![(1, "Captain".into()), (2, "Mate".into())];
+        v.undo = vec!["Add Ox".into()];
+        v
+    }
+
+    #[test]
+    fn the_menu_has_what_there_is_to_do_and_fits_without_scrolling() {
+        let mut v = full_view();
+        let menu = sheet(&Page::Main, &v).unwrap();
+        let all = [
+            "Look for new games",
+            "Games folders",
+            "Take back the last change",
+            "Settings",
+            "Put MachineCove in Steam",
+            "How MachineCove works",
+            "Update MachineCove",
+            "Close MachineCove",
+        ];
+        assert_eq!(labels(&menu), all);
+        // 72 units each, and the panel has room for about 600.
+        assert!(menu.rows.len() <= 8);
+        (v.undo, v.own_entry) = (vec![], true);
+        let some: Vec<_> = all.into_iter().filter(|l| !l.starts_with("Take back") && !l.starts_with("Put")).collect();
+        assert_eq!(labels(&sheet(&Page::Main, &v).unwrap()), some);
+    }
+
+    #[test]
+    fn settings_have_what_there_is_to_set() {
+        let all = [
+            "Look for pictures online",
+            "SteamGridDB key",
+            "Proton for new games",
+            "Delete installers after installing",
+            "Take out games whose folder is gone",
+            "Where save backups go",
+            "List of save places",
+            "Steam account",
+        ];
+        let mut v = full_view();
+        let s = sheet(&Page::Settings, &v).unwrap();
+        assert_eq!((s.title.as_str(), labels(&s)), ("Settings", all.to_vec()));
+        for (label, page) in [
+            ("SteamGridDB key", Page::Key),
+            ("Proton for new games", Page::Proton(None)),
+            ("Steam account", Page::Accounts),
+        ] {
+            assert_eq!(s.rows.iter().find(|r| r.label == label).unwrap().act, Act::Open(page));
+        }
+        (v.missing, v.users) = (vec![], vec![(1, "Captain".into())]);
+        let some: Vec<_> =
+            all.into_iter().filter(|l| !l.starts_with("Take out") && !l.starts_with("Steam a")).collect();
+        assert_eq!(labels(&sheet(&Page::Settings, &v).unwrap()), some);
+    }
+
+    #[test]
+    fn the_menu_says_when_the_folder_of_a_game_is_gone() {
+        let detail = |v: &View| {
+            let s = sheet(&Page::Main, v).unwrap();
+            let row = s.rows.iter().find(|r| r.act == Act::Open(Page::Settings)).unwrap();
+            row.detail.clone()
+        };
+        let mut v = full_view();
+        assert_eq!(detail(&v), "The folder of a game is gone");
+        v.settings.remove_missing = true;
+        assert_eq!(detail(&v), "Pictures, Proton and saves", "it is looked after already");
+        (v.settings.remove_missing, v.missing) = (false, vec![]);
+        assert_eq!(detail(&v), "Pictures, Proton and saves");
+    }
+
     #[test]
     fn a_switch_can_be_told_from_one_of_several() {
         let mut v = view(entry(State::Managed, true));
@@ -797,7 +878,7 @@ mod tests {
             let count = |is: fn(&Mark) -> bool| rows.iter().filter(|r| is(&r.mark)).count();
             (count(|m| matches!(m, Mark::Switch(_))), count(|m| matches!(m, Mark::Pick(_))))
         };
-        assert_eq!(kinds(&Page::Main), (3, 0), "missing games, installers, looking online");
+        assert_eq!(kinds(&Page::Settings), (3, 0), "looking online, installers, missing games");
         assert_eq!(kinds(&Page::Launch(key.clone())), (5, 0));
         for (page, several) in [
             (Page::Proton(None), 3),
@@ -813,7 +894,7 @@ mod tests {
     fn looking_online_can_be_turned_off_and_on() {
         let mut v = view(entry(State::Managed, true));
         for on in [true, false] {
-            let s = sheet(&Page::Main, &v).unwrap();
+            let s = sheet(&Page::Settings, &v).unwrap();
             let row = s.rows.iter().find(|r| r.label == "Look for pictures online").unwrap();
             let (settings, back) = saved(row);
             assert_eq!((row.mark.on(), settings.lookups, back), (Some(on), !on, 0));
@@ -825,7 +906,7 @@ mod tests {
     fn deleting_installers_is_off_until_it_is_turned_on() {
         let mut v = view(entry(State::Managed, true));
         for on in [false, true, false] {
-            let s = sheet(&Page::Main, &v).unwrap();
+            let s = sheet(&Page::Settings, &v).unwrap();
             let row = s.rows.iter().find(|r| r.label == "Delete installers after installing").unwrap();
             let detail = if on { "Only once the game is complete" } else { "Off. They stay where they are" };
             assert_eq!((row.mark.on(), row.detail.as_str()), (Some(on), detail));
@@ -870,7 +951,7 @@ mod tests {
     fn steam_is_never_closed_without_asking() {
         let mut v = view(entry(State::Waiting, true));
         v.undo = vec!["added Ox".into()];
-        for page in [Page::Main, Page::Game("/games/Ox".into()), Page::Folders] {
+        for page in [Page::Main, Page::Settings, Page::Game("/games/Ox".into()), Page::Folders] {
             let s = sheet(&page, &v).unwrap();
             assert!(!s.rows.iter().any(|r| matches!(r.act, Act::Do(_))), "{page:?}");
         }

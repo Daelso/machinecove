@@ -630,7 +630,7 @@ impl Core {
 
     fn take_key(&self, news: &dyn Fn(News)) {
         if !self.lookups.are_on() {
-            let text = "Turn on \"Look for pictures online\" in the menu first. The key is tried there.".into();
+            let text = "Turn on \"Look for pictures online\" in the settings first. The key is tried there.".into();
             news(News::Key { has_key: self.ring.key().is_some(), title: "Looking online is off".into(), text });
             return;
         }

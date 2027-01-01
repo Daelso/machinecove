@@ -1606,6 +1606,7 @@ mod tests {
             view.entries.clear();
             let rows = menu_rows(&view);
             assert_eq!((rows.len(), rows[0].label.as_str(), rows[0].detail.as_str()), (1, label, "Dark Cave"));
+            assert_eq!(menu::sheet(&Page::Main, &view).unwrap().rows[0], rows[0], "it comes first");
             assert!(menu::sheet(&page, &view).is_some());
         }
         let mut view = View::default();

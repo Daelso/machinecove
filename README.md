@@ -139,9 +139,9 @@ installer.
 - **DLC goes in only together with its game.** MachineCove cannot add it to an installed game yet, so copy it before
   you install.
 - **It cannot put a newer version over an installed game yet.** The page says how to change the version by hand.
-- **The installer stays,** unless you turn on Menu → Delete installers after installing, or the same switch on the
-  page. Before it deletes anything, MachineCove reads every file of the game back from the drive and compares it. If
-  anything is wrong, or the installer has changed, it stays.
+- **The installer stays,** unless you turn on Menu → Settings → Delete installers after installing, or the same
+  switch on the page. Before it deletes anything, MachineCove reads every file of the game back from the drive and
+  compares it. If anything is wrong, or the installer has changed, it stays.
 - **Only installers from GOG work,** and not quite all of them. If one does not, its page says why.
 
 ## Back up saves
@@ -154,7 +154,7 @@ Press **Y** on a game that is in Steam, and choose **Saves**. Steam keeps runnin
   anything goes wrong, or the power goes, they are put back. MachineCove does this when it opens the next time.
 - **Your own backups stay** until you delete them. Of the copies from before a restore, each game keeps the newest five.
 - **They are ordinary zip files** in `~/.local/share/machinecove/saves`. For another drive, such as an SD card: Menu →
-  Where save backups go.
+  Settings → Where save backups go.
 - **The game has to be closed,** and must have been started once, because Proton makes its folders only then.
 
 To know where games keep their saves, MachineCove can download a list. It asks before it does. The
@@ -208,8 +208,8 @@ Where `machinecove` is depends on how you installed it: `~/.local/bin/machinecov
 - To find pictures, MachineCove sends the titles of your games to Steam's store, and to SteamGridDB if you added a key.
   It also asks GitHub for new versions when you choose to update, and for the list of save places when you choose to
   get that. It sends nothing else, and has no accounts or statistics.
-- Menu → Look for pictures online turns the search off. No titles are sent then, and new games get painted pictures.
-  The commands below follow the same switch.
+- Menu → Settings → Look for pictures online turns the search off. No titles are sent then, and new games get painted
+  pictures. The commands below follow the same switch.
 - A save backup from somebody else can put any file where the game keeps its saves. Restore only your own.
 - The backups of Steam's files contain its settings, which hold your sign-in, so only your user can read them. Do not share them.
 - Updates are signed. MachineCove, or Flatpak, checks the signature before it uses one. The installer comes from GitHub

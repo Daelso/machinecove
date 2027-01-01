@@ -765,7 +765,7 @@ impl Window {
             // A page about a game that is gone closes by itself.
             while let Some((page, at)) = self.pages.last_mut() {
                 if let Some(sheet) = menu::sheet(page, &self.view) {
-                    if matches!(page, Page::Saves(_) | Page::Installs(_)) {
+                    if matches!(page, Page::Main | Page::Settings | Page::Saves(_) | Page::Installs(_)) {
                         if let Some((_, old)) = self.seen.iter().find(|(seen, _)| seen == page) {
                             *at = saves::lamp(old, *at, &sheet);
                         }

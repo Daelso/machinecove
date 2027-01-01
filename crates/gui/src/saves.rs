@@ -213,7 +213,7 @@ impl SavesView {
             },
             _ => {}
         }
-        if (self.general.is_none() || self.is_old) && matches!(page, Page::Main | Page::Saves(_)) {
+        if (self.general.is_none() || self.is_old) && matches!(page, Page::Main | Page::Settings | Page::Saves(_)) {
             all.push(SavesAsk::General);
         }
         let is_pending = |ask: &SavesAsk| match ask {
@@ -298,7 +298,7 @@ impl SavesView {
                     _ => {}
                 }
             }
-            Page::Main => {}
+            Page::Main | Page::Settings => {}
             _ => return,
         }
         self.is_old = true;
@@ -402,8 +402,17 @@ pub fn row(entry: &Entry, view: &View) -> Option<Row> {
     Some(Row::new("Saves", detail, open(SavesPage::Game(entry.key.clone()))))
 }
 
-/// The rows in the main menu.
-pub fn menu_rows(view: &View) -> Vec<Row> {
+/// Interrupted restores of games that have no page of their own, for the menu.
+pub fn unfinished_rows(view: &View) -> Vec<Row> {
+    let is_known = |key: &str| view.entries.iter().any(|e| e.key == key && row(e, view).is_some());
+    let lost = view.saves.general().into_iter().flat_map(|g| &g.unfinished).filter(|(key, _)| !is_known(key));
+    lost.map(|(key, title)| {
+        Row::new("A restore is not finished", readable(title), open(SavesPage::Unfinished(key.clone())))
+    })
+    .collect()
+}
+
+pub fn settings_rows(view: &View) -> Vec<Row> {
     let general = view.saves.general();
     let unknown = || if view.saves.general.is_some() { "Cannot be told now".to_string() } else { String::new() };
     let spot = general.map_or_else(unknown, spot_in_words);
@@ -415,17 +424,10 @@ pub fn menu_rows(view: &View) -> Vec<Row> {
         Some(ListState::Damaged) => "Damaged. Get it again".into(),
         Some(ListState::NeverAsked | ListState::Declined) => "Not there. It helps to find saves".into(),
     };
-    // Those of games that have no page of their own.
-    let is_known = |key: &str| view.entries.iter().any(|e| e.key == key && row(e, view).is_some());
-    let lost = general.into_iter().flat_map(|g| &g.unfinished).filter(|(key, _)| !is_known(key));
-    let mut rows: Vec<Row> = lost
-        .map(|(key, title)| {
-            Row::new("A restore is not finished", readable(title), open(SavesPage::Unfinished(key.clone())))
-        })
-        .collect();
-    rows.push(Row::new("Where save backups go", spot, open(SavesPage::Spot)));
-    rows.push(Row::new("List of save places", list, open(SavesPage::List)));
-    rows
+    vec![
+        Row::new("Where save backups go", spot, open(SavesPage::Spot)),
+        Row::new("List of save places", list, open(SavesPage::List)),
+    ]
 }
 
 fn spot_in_words(general: &General) -> String {
@@ -702,7 +704,7 @@ fn offer() -> Sheet {
         text,
         vec![
             Row::new("Get the list", "Downloads it now", ask(SavesAsk::FetchList)),
-            Row::new("Not now", "It stays in the menu", ask(SavesAsk::DeclineList)),
+            Row::new("Not now", "It stays in the settings", ask(SavesAsk::DeclineList)),
         ],
     )
 }
@@ -1099,7 +1101,7 @@ fn spot_folder(at: Option<&Path>) -> Sheet {
 mod tests {
     use super::*;
     use crate::covers::Source;
-    use crate::menu::Mark;
+    use crate::menu::{self, Mark};
     use crate::session::{Game, State};
     use machinecove_engine::art::Look;
     use machinecove_engine::plan::Launch;
@@ -1325,8 +1327,13 @@ mod tests {
         v.saves.hear(SavesNews::General(Ok(General { list: ListState::Declined, ..general() })));
         assert_eq!(labels(&show(SavesPage::Game(key()), &v)), ["Back up now", "Restore a backup", "Back"]);
         // Looking something up never means a download.
-        for page in [Page::Main, Page::Game(key()), Page::Saves(SavesPage::Choose(key())), Page::Saves(SavesPage::List)]
-        {
+        for page in [
+            Page::Main,
+            Page::Settings,
+            Page::Game(key()),
+            Page::Saves(SavesPage::Choose(key())),
+            Page::Saves(SavesPage::List),
+        ] {
             let mut fresh = SavesView::default();
             assert!(fresh.wants(&page).iter().all(|a| a.busy().is_none()), "{page:?}");
         }
@@ -1492,13 +1499,26 @@ mod tests {
             let s = show(page, &v);
             assert!(s.text.contains("Steam was not found") && labels(&s) == ["Back"], "{}", s.text);
         }
-        assert!(menu_rows(&v).iter().all(|r| r.detail == "Cannot be told now"));
+        assert!(unfinished_rows(&v).is_empty());
+        assert!(settings_rows(&v).iter().all(|r| r.detail == "Cannot be told now"));
         let page = Page::Saves(SavesPage::Spot);
         assert!(v.saves.wants(&page).is_empty(), "not over and over");
         v.saves.refresh(&page);
         assert_eq!(v.saves.wants(&page), [SavesAsk::General]);
         v.saves.hear(SavesNews::General(Err(why(true))));
         assert_eq!(asks(&show(SavesPage::Game(key()), &v)), [&SavesAsk::NewNotes]);
+    }
+
+    #[test]
+    fn the_menu_and_the_settings_both_need_what_is_the_same_for_all_games() {
+        for page in [Page::Main, Page::Settings] {
+            let mut fresh = SavesView::default();
+            assert_eq!(fresh.wants(&page), [SavesAsk::General], "{page:?}");
+            fresh.hear(SavesNews::General(Ok(general())));
+            assert!(fresh.wants(&page).is_empty());
+            fresh.refresh(&page);
+            assert_eq!(fresh.wants(&page), [SavesAsk::General], "a drive may have come or gone: {page:?}");
+        }
     }
 
     #[test]
@@ -1571,7 +1591,8 @@ mod tests {
         let mut v = view();
         let open_ones = [("99".to_string(), "Elk".to_string())].into();
         v.saves.hear(SavesNews::General(Ok(General { unfinished: open_ones, ..general() })));
-        let row = menu_rows(&v).remove(0);
+        let row = unfinished_rows(&v).remove(0);
+        assert_eq!(menu::sheet(&Page::Main, &v).unwrap().rows[0], row, "what needs a decision comes first");
         assert_eq!((row.detail.as_str(), &row.act), ("Elk", &open(SavesPage::Unfinished("99".into()))));
         let s = show(SavesPage::Unfinished("99".into()), &v);
         assert_eq!(s.rows[1].act, open(SavesPage::GiveUp("99".into())));
