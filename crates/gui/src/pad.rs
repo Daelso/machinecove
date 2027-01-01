@@ -64,6 +64,83 @@ fn stick(x: f32, y: f32, held: Option<Step>) -> Option<Step> {
     })
 }
 
+/// What a controller tells, as far as it matters here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Input {
+    Press(Button),
+    Release(Button),
+    /// The left stick, along one of its axes.
+    Stick(Axis, f32),
+    Gone,
+}
+
+impl Input {
+    fn of(event: EventType) -> Option<Self> {
+        Some(match event {
+            EventType::ButtonPressed(b, _) => Self::Press(b),
+            EventType::ButtonReleased(b, _) => Self::Release(b),
+            EventType::AxisChanged(axis @ (Axis::LeftStickX | Axis::LeftStickY), value, _) => Self::Stick(axis, value),
+            EventType::Disconnected => Self::Gone,
+            _ => return None,
+        })
+    }
+}
+
+fn direction(button: Button) -> Option<Step> {
+    Some(match button {
+        Button::DPadUp => Step::Up,
+        Button::DPadDown => Step::Down,
+        Button::DPadLeft => Step::Left,
+        Button::DPadRight => Step::Right,
+        Button::LeftTrigger => Step::PageUp,
+        Button::RightTrigger => Step::PageDown,
+        _ => return None,
+    })
+}
+
+/// What is held right now, and what follows from it.
+#[derive(Debug, Default)]
+struct Hands {
+    pad: Held,
+    left: Held,
+    x: f32,
+    y: f32,
+}
+
+impl Hands {
+    /// What to do now: because of this input, and because something is still held.
+    fn feel(&mut self, input: Option<Input>, now: Instant) -> impl Iterator<Item = Action> + use<> {
+        let action = input.and_then(|input| self.take(input, now));
+        let repeat = self.pad.repeat(now).or_else(|| self.left.repeat(now)).map(Action::Move);
+        [action, repeat].into_iter().flatten()
+    }
+
+    fn take(&mut self, input: Input, now: Instant) -> Option<Action> {
+        match input {
+            Input::Press(Button::South) => Some(Action::Choose),
+            Input::Press(Button::West) => Some(Action::Add),
+            Input::Press(Button::North) => Some(Action::Options),
+            Input::Press(Button::East) => Some(Action::Back),
+            Input::Press(Button::Start) => Some(Action::Menu),
+            Input::Press(b) => direction(b).and_then(|s| self.pad.set(Some(s), now)).map(Action::Move),
+            Input::Release(b) => {
+                if direction(b).is_some() && direction(b) == self.pad.step {
+                    self.pad.set(None, now);
+                }
+                None
+            }
+            Input::Stick(axis, value) => {
+                *(if axis == Axis::LeftStickX { &mut self.x } else { &mut self.y }) = value;
+                self.left.set(stick(self.x, self.y, self.left.step), now).map(Action::Move)
+            }
+            Input::Gone => {
+                *self = Self::default();
+                None
+            }
+        }
+    }
+}
+
 /// Reads controllers until `send` says the window is gone.
 pub fn run(send: impl Fn(Action) -> bool) {
     let mut gilrs = match Gilrs::new() {
@@ -73,51 +150,11 @@ pub fn run(send: impl Fn(Action) -> bool) {
             return;
         }
     };
-    let (mut pad, mut left) = (Held::default(), Held::default());
-    let (mut x, mut y) = (0.0, 0.0);
+    let mut hands = Hands::default();
     loop {
         let event = gilrs.next_event_blocking(Some(Duration::from_millis(12)));
-        let now = Instant::now();
-        let direction = |b| match b {
-            Button::DPadUp => Some(Step::Up),
-            Button::DPadDown => Some(Step::Down),
-            Button::DPadLeft => Some(Step::Left),
-            Button::DPadRight => Some(Step::Right),
-            Button::LeftTrigger => Some(Step::PageUp),
-            Button::RightTrigger => Some(Step::PageDown),
-            _ => None,
-        };
-        let action = match event.map(|e| e.event) {
-            Some(EventType::ButtonPressed(b, _)) => match b {
-                Button::South => Some(Action::Choose),
-                Button::West => Some(Action::Add),
-                Button::North => Some(Action::Options),
-                Button::East => Some(Action::Back),
-                Button::Start => Some(Action::Menu),
-                _ => direction(b).and_then(|s| pad.set(Some(s), now)).map(Action::Move),
-            },
-            Some(EventType::ButtonReleased(b, _)) => {
-                if direction(b).is_some() && direction(b) == pad.step {
-                    pad.set(None, now);
-                }
-                None
-            }
-            Some(EventType::AxisChanged(axis, value, _)) => {
-                match axis {
-                    Axis::LeftStickX => x = value,
-                    Axis::LeftStickY => y = value,
-                    _ => {}
-                }
-                left.set(stick(x, y, left.step), now).map(Action::Move)
-            }
-            Some(EventType::Disconnected) => {
-                (pad, left, x, y) = (Held::default(), Held::default(), 0.0, 0.0);
-                None
-            }
-            _ => None,
-        };
-        let repeat = pad.repeat(now).or_else(|| left.repeat(now)).map(Action::Move);
-        if [action, repeat].into_iter().flatten().any(|a| !send(a)) {
+        let input = event.and_then(|e| Input::of(e.event));
+        if hands.feel(input, Instant::now()).any(|a| !send(a)) {
             return;
         }
     }
