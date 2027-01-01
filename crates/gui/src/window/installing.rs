@@ -398,7 +398,7 @@ fn a_game_is_installed_with_the_dlc_that_are_ticked() {
     let mut desk = world.at_the_installer();
     assert_eq!(offered(&desk.window).unwrap().setups.len(), 2);
     desk.choose("DLC: 1 of 3");
-    let ticks = |desk: &Desk| desk.window.sheet.rows.iter().filter_map(|row| row.chosen).collect::<Vec<_>>();
+    let ticks = |desk: &Desk| desk.window.sheet.rows.iter().filter_map(|row| row.mark.on()).collect::<Vec<_>>();
     assert_eq!((desk.labels(), ticks(&desk)), (vec!["Bats", "Lake", "Trees", "Back"], vec![true, false, false]));
     desk.choose("Lake");
     // The page stays, and so does the lamp.

@@ -86,22 +86,46 @@ pub enum Act {
     Nothing,
 }
 
+/// What is shown at the end of a row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    None,
+    /// One of several, and whether it is the one in use.
+    Pick(bool),
+    /// On or off by itself.
+    Switch(bool),
+}
+
+impl Mark {
+    /// `None` if there is nothing to be on or off.
+    pub fn on(self) -> Option<bool> {
+        match self {
+            Self::None => None,
+            Self::Pick(on) | Self::Switch(on) => Some(on),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub label: String,
     pub detail: String,
-    /// For rows that are one of several choices.
-    pub chosen: Option<bool>,
+    pub mark: Mark,
     pub act: Act,
 }
 
 impl Row {
     pub fn new(label: impl Into<String>, detail: impl Into<String>, act: Act) -> Self {
-        Self { label: label.into(), detail: detail.into(), chosen: None, act }
+        Self { label: label.into(), detail: detail.into(), mark: Mark::None, act }
     }
 
-    fn choice(label: impl Into<String>, detail: impl Into<String>, chosen: bool, act: Act) -> Self {
-        Self { chosen: Some(chosen), ..Self::new(label, detail, act) }
+    pub fn pick(label: impl Into<String>, detail: impl Into<String>, in_use: bool, act: Act) -> Self {
+        Self { mark: Mark::Pick(in_use), ..Self::new(label, detail, act) }
+    }
+
+    pub fn switch(label: impl Into<String>, detail: impl Into<String>, on: bool, act: Act) -> Self {
+        Self { mark: Mark::Switch(on), ..Self::new(label, detail, act) }
     }
 }
 
@@ -136,7 +160,7 @@ pub fn sheet(page: &Page, view: &View) -> Option<Sheet> {
                 .iter()
                 .map(|(id, name)| {
                     let act = save(settings, 1, |s| s.user = Some(*id));
-                    Row::choice(name, id.to_string(), *id == view.user, act)
+                    Row::pick(name, id.to_string(), *id == view.user, act)
                 })
                 .collect(),
         },
@@ -241,7 +265,7 @@ fn main_menu(view: &View) -> Sheet {
     if !view.missing.is_empty() || view.settings.remove_missing {
         let on = view.settings.remove_missing;
         let detail = if view.missing.is_empty() { "On".into() } else { format!("Missing: {}", listed(&view.missing)) };
-        rows.push(Row::choice(
+        rows.push(Row::switch(
             "Take out games whose folder is gone",
             detail,
             on,
@@ -251,14 +275,14 @@ fn main_menu(view: &View) -> Sheet {
     let on = view.settings.delete_installers;
     let act = save(&view.settings, 0, |s| s.delete_installers = !on);
     let detail = if on { "Only once the game is complete" } else { "Off. They stay where they are" };
-    rows.push(Row::choice("Delete installers after installing", detail, on, act));
+    rows.push(Row::switch("Delete installers after installing", detail, on, act));
     let on = view.settings.lookups;
     let detail = match (on, view.has_key) {
         (true, true) => "Titles go to Steam and SteamGridDB",
         (true, false) => "Titles go to Steam's store",
         (false, _) => "Off. New games get painted ones",
     };
-    rows.push(Row::choice("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
+    rows.push(Row::switch("Look for pictures online", detail, on, save(&view.settings, 0, |s| s.lookups = !on)));
     let key = if view.has_key { "In use" } else { "For more pictures" };
     rows.push(Row::new("SteamGridDB key", key, Act::Open(Page::Key)));
     rows.extend(installs::menu_rows(view));
@@ -345,10 +369,10 @@ fn program(entry: &Entry, settings: &Settings) -> Sheet {
         for exe in &game.programs {
             let inside = exe.strip_prefix(&game.place).unwrap_or(exe).parent().unwrap_or(Path::new(""));
             let act = Act::Save(Box::new(choose(settings, &game.place, |c| c.exe = Some(exe.clone()))), 1);
-            rows.push(Row::choice(name(exe), inside.display().to_string(), game.exe.as_ref() == Some(exe), act));
+            rows.push(Row::pick(name(exe), inside.display().to_string(), game.exe.as_ref() == Some(exe), act));
         }
         // The current one first, then the ones nearest to the top of the folder.
-        rows.sort_by_key(|r| (r.chosen != Some(true), r.detail.matches('/').count(), r.detail.clone()));
+        rows.sort_by_key(|r| (r.mark != Mark::Pick(true), r.detail.matches('/').count(), r.detail.clone()));
     }
     Sheet { title: "Program".into(), text: format!("What starts {}?", entry.title), rows }
 }
@@ -399,7 +423,7 @@ fn launch(entry: &Entry, settings: &Settings) -> Option<Sheet> {
         rows.push(match (switch.stand(line), switch.turned(line)) {
             (Some(stand), Some(turned)) => {
                 let act = Act::Save(Box::new(choose_launch(entry, settings, turned)?), 0);
-                Row::choice(label, detail, stand == Stand::On, act)
+                Row::switch(label, detail, stand == Stand::On, act)
             }
             (Some(_), None) => Row::new(label, "You set your own value", Act::Nothing),
             (None, _) => continue,
@@ -437,7 +461,7 @@ fn proton(entry: Option<Option<&Entry>>, view: &View) -> Option<Sheet> {
             }
             (None, ..) => save(&view.settings, 1, |s| s.tool = Some(t.name.clone())),
         };
-        let row = Row::choice(&t.display_name, detail, t.name == current, act);
+        let row = Row::pick(&t.display_name, detail, t.name == current, act);
         (t.name != current, !t.installed, row)
     });
     let mut rows: Vec<_> = rows.collect();
@@ -728,13 +752,13 @@ mod tests {
         for label in ["Start in a window", "Write a log file"] {
             let s = sheet(&page, &v).unwrap();
             let row = s.rows.iter().find(|r| r.label == label).unwrap();
-            assert_eq!((row.chosen, saved(row).1), (Some(false), 0));
+            assert_eq!((row.mark.on(), saved(row).1), (Some(false), 0));
             v.settings = saved(row).0.clone();
         }
         let line = |s: &Settings| s.choices[Path::new("/games/Ox")].launch.clone().unwrap();
         assert_eq!(line(&v.settings), "PROTON_LOG=1 %command% -windowed");
         let s = sheet(&page, &v).unwrap();
-        assert_eq!(s.rows.iter().filter(|r| r.chosen == Some(true)).count(), 2);
+        assert_eq!(s.rows.iter().filter(|r| r.mark.on() == Some(true)).count(), 2);
         assert_eq!(
             (s.rows.last().unwrap().label.as_str(), line(saved(s.rows.last().unwrap()).0)),
             ("Clear", String::new())
@@ -746,7 +770,7 @@ mod tests {
         v.settings = typed("PROTON_LOG=+seh %command%").unwrap();
         let s = sheet(&page, &v).unwrap();
         let log = s.rows.iter().find(|r| r.label == "Write a log file").unwrap();
-        assert_eq!((log.chosen, &log.act), (None, &Act::Nothing));
+        assert_eq!((log.mark.on(), &log.act), (None, &Act::Nothing));
         v.settings = typed("-name \"Ox").unwrap();
         assert_eq!(labels_of(&v), "Type your own, Clear");
     }
@@ -763,13 +787,36 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_can_be_told_from_one_of_several() {
+        let mut v = view(entry(State::Managed, true));
+        v.missing = vec!["Elk".into()];
+        v.users = vec![(1, "Captain".into()), (2, "Mate".into())];
+        let key = "/games/Ox".to_string();
+        let kinds = |page: &Page| {
+            let rows = sheet(page, &v).unwrap().rows;
+            let count = |is: fn(&Mark) -> bool| rows.iter().filter(|r| is(&r.mark)).count();
+            (count(|m| matches!(m, Mark::Switch(_))), count(|m| matches!(m, Mark::Pick(_))))
+        };
+        assert_eq!(kinds(&Page::Main), (3, 0), "missing games, installers, looking online");
+        assert_eq!(kinds(&Page::Launch(key.clone())), (5, 0));
+        for (page, several) in [
+            (Page::Proton(None), 3),
+            (Page::Proton(Some(key.clone())), 3),
+            (Page::Program(key), 2),
+            (Page::Accounts, 2),
+        ] {
+            assert_eq!(kinds(&page), (0, several), "{page:?}");
+        }
+    }
+
+    #[test]
     fn looking_online_can_be_turned_off_and_on() {
         let mut v = view(entry(State::Managed, true));
         for on in [true, false] {
             let s = sheet(&Page::Main, &v).unwrap();
             let row = s.rows.iter().find(|r| r.label == "Look for pictures online").unwrap();
             let (settings, back) = saved(row);
-            assert_eq!((row.chosen, settings.lookups, back), (Some(on), !on, 0));
+            assert_eq!((row.mark.on(), settings.lookups, back), (Some(on), !on, 0));
             v.settings = settings.clone();
         }
     }
@@ -781,7 +828,7 @@ mod tests {
             let s = sheet(&Page::Main, &v).unwrap();
             let row = s.rows.iter().find(|r| r.label == "Delete installers after installing").unwrap();
             let detail = if on { "Only once the game is complete" } else { "Off. They stay where they are" };
-            assert_eq!((row.chosen, row.detail.as_str()), (Some(on), detail));
+            assert_eq!((row.mark.on(), row.detail.as_str()), (Some(on), detail));
             let (settings, back) = saved(row);
             assert_eq!((settings.delete_installers, back), (!on, 0));
             v.settings = settings.clone();
@@ -812,7 +859,7 @@ mod tests {
         v.settings = choose(&v.settings, Path::new("/games/Ox"), |c| c.title = Some("Ox!".into()));
         let s = sheet(&Page::Program("/games/Ox".into()), &v).unwrap();
         assert_eq!(labels(&s), ["ox64.exe", "config.exe"]);
-        assert_eq!(s.rows[0].chosen, Some(true));
+        assert_eq!(s.rows[0].mark.on(), Some(true));
         let (settings, back) = saved(&s.rows[1]);
         let choice = &settings.choices[Path::new("/games/Ox")];
         assert_eq!((choice.title.as_deref(), back), (Some("Ox!"), 1));

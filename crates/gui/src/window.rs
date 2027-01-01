@@ -5,7 +5,7 @@ use crate::finder::{Find, Finder, Found};
 use crate::grid::{Grid, Step};
 use crate::installs::{self, Do as InstallsDo, InstallsAsk, InstallsNews, InstallsPage, Pick};
 use crate::intro::{self, Stop};
-use crate::menu::{self, Act, Page, Sheet};
+use crate::menu::{self, Act, Mark, Page, Sheet};
 use crate::pad::Action;
 use crate::picker::{About, Does, Picker};
 use crate::saves::{self, Do, SavesAsk, SavesNews, SavesPage};
@@ -815,8 +815,8 @@ impl Window {
             let rows = self.sheet.rows.iter().map(|r| Row {
                 label: r.label.as_str().into(),
                 detail: r.detail.as_str().into(),
-                is_choice: r.chosen.is_some(),
-                chosen: r.chosen == Some(true),
+                is_switch: matches!(r.mark, Mark::Switch(_)),
+                chosen: r.mark.on() == Some(true),
             });
             app.set_rows(ModelRc::new(VecModel::from(rows.collect::<Vec<_>>())));
             app.set_row_at(self.pages.last().map_or(0, |(_, at)| *at) as i32);

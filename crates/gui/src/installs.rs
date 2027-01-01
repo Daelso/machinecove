@@ -6,7 +6,7 @@ mod dlc;
 pub use dlc::Together;
 use dlc::{Choice, in_language, short_name};
 
-use crate::menu::{Act, Page, Row, Sheet};
+use crate::menu::{Act, Mark, Page, Row, Sheet};
 use crate::saves::{back, count, first_few, page, readable, readable_text, so_far, start};
 use crate::session::{Entry, State, View, Wait, name};
 use machinecove_core::gog::{Language, Wants};
@@ -660,7 +660,7 @@ fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
         None => format!("Off. Frees {size}"),
     };
     let act = pick(setup, Pick::Delete(!on, choice.setups().map(|setup| setup.stamp.clone()).collect()));
-    rows.push(Row { chosen: Some(on), ..Row::new("Delete the installer afterwards", detail, act) });
+    rows.push(Row::switch("Delete the installer afterwards", detail, on, act));
     // Always there and always the last one, so that nothing moves when the worker answers, and nobody presses A on
     // something else.
     let (detail, act) = match room {
@@ -694,10 +694,10 @@ fn folders(choice: &Choice, view: &View) -> Sheet {
                 }
                 Room::None(why) => (format!("Cannot be used: {}", reason(folder, why)), Act::Nothing),
             };
-            Row { chosen: Some(now == Some(folder)), ..Row::new(readable(&name(folder)), detail, act) }
+            Row::pick(readable(&name(folder)), detail, now == Some(folder), act)
         })
         .collect();
-    rows.sort_by_key(|row| row.chosen != Some(true));
+    rows.sort_by_key(|row| row.mark != Mark::Pick(true));
     rows.push(back("Back"));
     let needed = view.settings.folders.iter().find_map(|folder| match room(choice, folder, view) {
         Room::Enough(outlook) | Room::TooFull(outlook) => Some(outlook.needed),
@@ -723,10 +723,10 @@ fn languages(choice: &Choice, view: &View) -> Sheet {
         let act = pick(choice.game, Pick::Language(code.clone()));
         let without = choice.without(code);
         let detail = if without.is_empty() { String::new() } else { format!("Without {}", first_few(without, 2)) };
-        Row { chosen: Some(*code == choice.wants.language), ..Row::new(language_name(code), detail, act) }
+        Row::pick(language_name(code), detail, *code == choice.wants.language, act)
     });
     let mut rows: Vec<Row> = rows.collect();
-    rows.sort_by_key(|row| row.chosen != Some(true));
+    rows.sort_by_key(|row| row.mark != Mark::Pick(true));
     let mut text = format!("Some files of {} are only for one language.", readable(&choice.game.title));
     if let Some(name) = lacking(choice, view) {
         text += &format!(" Steam is in {name}, which this installer does not have.");
@@ -1126,7 +1126,7 @@ mod tests {
         assert!(s.text.contains("2.0 GB are free") && s.text.contains("Another games folder has room"), "{}", s.text);
 
         let folders = show(InstallsPage::Folder(bench.key()), &view);
-        assert_eq!(folders.rows[0].chosen, Some(true));
+        assert_eq!(folders.rows[0].mark, Mark::Pick(true));
         assert!(folders.rows[0].detail.contains("Too full") && folders.rows[0].act == Act::Nothing, "{folders:#?}");
         assert!(folders.rows[1].detail.contains("90 GB free") && folders.rows[1].detail.contains(CARD), "{folders:#?}");
         choose(&mut view, &folders, "Games");
@@ -1188,7 +1188,10 @@ mod tests {
         }
         let page = show(InstallsPage::Language(bench.key()), &view);
         assert_eq!(labels(&page), ["English", "Polish", "German"], "the current one first");
-        assert_eq!(page.rows.iter().map(|r| r.chosen).collect::<Vec<_>>(), [Some(true), Some(false), Some(false)]);
+        assert_eq!(
+            page.rows.iter().map(|r| r.mark).collect::<Vec<_>>(),
+            [Mark::Pick(true), Mark::Pick(false), Mark::Pick(false)]
+        );
         assert!(page.text.contains("Dutch"), "{}", page.text);
         choose(&mut view, &page, "Polish");
         // Another language can have another size.
@@ -1211,11 +1214,11 @@ mod tests {
         let size = size_in_words(bench.setup(&cave()).installer_bytes);
         let s = bench.looked(&mut view);
         let row = row_of(&s, DELETE);
-        assert_eq!(row.chosen, Some(false));
+        assert_eq!(row.mark, Mark::Switch(false));
         assert!(row.detail.contains(&size), "{}", row.detail);
         choose(&mut view, &s, DELETE);
         let s = bench.show(&view);
-        assert!(order(&s).delete_installers && row_of(&s, DELETE).chosen == Some(true));
+        assert!(order(&s).delete_installers && row_of(&s, DELETE).mark == Mark::Switch(true));
         assert_eq!(row_of(&s, "Install").detail, "The installer is deleted once the game is complete");
         assert_ne!(s.rows[0].label, "Install", "nothing goes by pressing A twice");
 
@@ -1242,7 +1245,7 @@ mod tests {
             let s = bench.looked(&mut view);
             assert!(s.text.contains(words), "{}", s.text);
             let row = row_of(&s, DELETE);
-            assert_eq!(row.chosen, Some(false));
+            assert_eq!(row.mark, Mark::Switch(false));
             assert!(row.detail.contains(reason) && row.detail.chars().count() < 48, "it is cut there: {}", row.detail);
             assert!(!order(&s).delete_installers);
             choose(&mut view, &s, DELETE);

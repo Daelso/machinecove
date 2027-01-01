@@ -814,7 +814,7 @@ fn choose(entry: &Entry, survey: Option<&Result<Survey, String>>, view: &View) -
         };
         let inside = if inside.is_empty() { inside } else { format!(", in {inside}") };
         let act = Act::Saves(Do::Tick(entry.key.clone(), found.place.clone()));
-        rows.push(Row { chosen: Some(found.ticked), ..Row::new(name, format!("{new}{holds}{inside}"), act) });
+        rows.push(Row::switch(name, format!("{new}{holds}{inside}"), found.ticked, act));
     }
     rows.push(Row::new("Choose a folder", "", open(SavesPage::Folder(entry.key.clone(), None))));
     page(title, text, rows)
@@ -1067,13 +1067,10 @@ fn strange(key: &str, backup: &Backup, view: &View) -> Option<Sheet> {
 fn spot(view: &View) -> Sheet {
     let title = "Where save backups go";
     let Some(general) = view.saves.general() else { return nothing_known(title, view) };
-    let mut rows = vec![Row {
-        chosen: Some(general.is_own_spot),
-        ..Row::new("This machine's own drive", "", ask(SavesAsk::OwnSpot))
-    }];
+    let mut rows = vec![Row::pick("This machine's own drive", "", general.is_own_spot, ask(SavesAsk::OwnSpot))];
     if !general.is_own_spot {
         let name = if general.is_there { "The drive you chose" } else { "The drive you chose is not there" };
-        rows.push(Row { chosen: Some(true), ..Row::new(name, general.spot.display().to_string(), Act::Nothing) });
+        rows.push(Row::pick(name, general.spot.display().to_string(), true, Act::Nothing));
     }
     rows.push(Row::new("Choose another drive", "Such as an SD card", open(SavesPage::SpotFolder(None))));
     rows.push(back("Back"));
@@ -1102,6 +1099,7 @@ fn spot_folder(at: Option<&Path>) -> Sheet {
 mod tests {
     use super::*;
     use crate::covers::Source;
+    use crate::menu::Mark;
     use crate::session::{Game, State};
     use machinecove_engine::art::Look;
     use machinecove_engine::plan::Launch;
@@ -1342,7 +1340,7 @@ mod tests {
         assert!(s.text.contains("not sure") && s.text.contains("does not know this game"), "{}", s.text);
         assert_eq!((labels(&s), asks(&s).len()), (vec!["Ox", "Choose a folder"], 0));
         assert_eq!(s.rows[0].detail, "1.4 MB, yesterday 08:05, in AppData/Roaming");
-        assert_eq!(s.rows[0].chosen, Some(false));
+        assert_eq!(s.rows[0].mark, Mark::Switch(false));
         let Act::Saves(Do::Tick(k, place)) = &s.rows[0].act else { panic!() };
         v.saves.tick(k, place);
         let s = show(SavesPage::Choose(key()), &v);

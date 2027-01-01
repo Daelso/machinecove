@@ -3,8 +3,9 @@ import { Cove, Tick, Hint } from "look.slint";
 export struct Row {
     label: string,
     detail: string,
-    // One of several choices, and whether it is the one in use.
-    is-choice: bool,
+    // On or off by itself. Otherwise one of several, or nothing of the kind.
+    is-switch: bool,
+    // On, or the one in use.
     chosen: bool,
 }
 
@@ -184,11 +185,11 @@ export component Sheet inherits Rectangle {
                                 overflow: elide;
                             }
                         }
-                        if r.is-choice && r.chosen: VerticalLayout {
+                        if r.is-switch || r.chosen: VerticalLayout {
                             alignment: center;
                             Tick {
                                 u: root.u;
-                                on: true;
+                                on: r.chosen;
                             }
                         }
                     }

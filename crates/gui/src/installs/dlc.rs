@@ -299,5 +299,5 @@ fn row(choice: &Choice, one: &Dlc) -> Row {
             (detail, pick(choice.game, Pick::Dlc(setup.stamp.clone(), !is_on)))
         }
     };
-    Row { chosen: Some(one.is_on() && choice.is_known), ..Row::new(one.name.clone(), detail, act) }
+    Row::switch(one.name.clone(), detail, one.is_on() && choice.is_known, act)
 }

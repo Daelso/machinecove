@@ -34,7 +34,7 @@ impl Bench {
 }
 
 fn chosen(sheet: &Sheet) -> Vec<bool> {
-    sheet.rows.iter().filter_map(|row| row.chosen).collect()
+    sheet.rows.iter().filter_map(|row| if let Mark::Switch(on) = row.mark { Some(on) } else { None }).collect()
 }
 
 fn ids(order: &Order) -> Vec<&str> {
@@ -53,7 +53,7 @@ fn dlc_row(sheet: &Sheet) -> (&str, &str) {
 #[track_caller]
 fn why_not(row: &Row) -> (&str, &str) {
     let Act::Open(Page::Note { text, .. }) = &row.act else { panic!("{row:#?}") };
-    assert_eq!(row.chosen, Some(false));
+    assert_eq!(row.mark, Mark::Switch(false));
     (row.detail.strip_prefix("Cannot go in. ").unwrap_or_else(|| panic!("{row:?}")), text)
 }
 
@@ -313,7 +313,7 @@ fn sizes_and_warnings_follow_the_ticks() {
     assert!(s.text.contains(warning) && s.text.contains("Uses Visual C++, which Proton brings."), "{}", s.text);
     let row = row_of(&s, DELETE);
     let detail = format!("Off: the game may not start. {}", frees(own + sizes[0] + sizes[1]));
-    assert_eq!((row.chosen, row.detail.as_str()), (Some(false), detail.as_str()));
+    assert_eq!((row.mark.on(), row.detail.as_str()), (Some(false), detail.as_str()));
     // The page with the ticks says it too.
     let page = bench.ticks(&mut view);
     assert!(page.text.contains("Together they take 9.6 GB") && page.text.contains("700 GB are free"), "{}", page.text);
@@ -323,7 +323,7 @@ fn sizes_and_warnings_follow_the_ticks() {
     assert!(s.text.contains("It takes 6.4 GB") && !s.text.contains("may not start"), "{}", s.text);
     assert!(!s.text.contains("Visual C++"), "{}", s.text);
     let row = row_of(&s, DELETE);
-    assert_eq!((row.chosen, row.detail.as_str()), (Some(true), frees(own + sizes[1]).as_str()));
+    assert_eq!((row.mark.on(), row.detail.as_str()), (Some(true), frees(own + sizes[1]).as_str()));
 
     // What the user turned on stays on, but the warning is there.
     choose(&mut view, &s, DELETE);
@@ -377,7 +377,7 @@ fn a_choice_about_deleting_does_not_reach_a_dlc_that_comes_later() {
     };
     let deletes = |view: &mut View| {
         let s = bench.looked(view);
-        assert_eq!(row_of(&s, DELETE).chosen, Some(order(&s).delete_installers));
+        assert_eq!(row_of(&s, DELETE).mark.on(), Some(order(&s).delete_installers));
         order(&s).delete_installers
     };
     for usual in [false, true] {
