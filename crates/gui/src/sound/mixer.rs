@@ -68,6 +68,7 @@ pub struct Mixer {
     /// The sound that is heard, and what is left of those before it.
     voices: Vec<Voice>,
     last_ask: Option<Instant>,
+    is_playing: bool,
     last_sound: Option<Instant>,
 }
 
@@ -80,11 +81,11 @@ impl Mixer {
     /// Writes what is heard from now on. If sound is not wanted, what is heard goes away and nothing new begins.
     pub fn fill(&mut self, now: Instant, wanted: bool, out: &mut [u8]) {
         // The first time, the server only fills its store. It may be long until the output is awake and plays that.
-        let is_playing = self.last_ask.replace(now).is_some();
+        self.is_playing = self.last_ask.replace(now).is_some();
         if !wanted {
             self.next = None;
             self.fade();
-        } else if is_playing
+        } else if self.is_playing
             && let Some((voice, until)) = self.next.take()
             && now <= until
         {
@@ -112,6 +113,11 @@ impl Mixer {
 
     pub fn is_silent(&self) -> bool {
         self.next.is_none() && self.voices.is_empty()
+    }
+
+    /// Whether what was handed out first is being played.
+    pub fn is_playing(&self) -> bool {
+        self.is_playing
     }
 
     /// When samples of a sound were last handed out.
@@ -243,6 +249,7 @@ mod tests {
     fn it_knows_when_something_was_last_heard_and_asked_for() {
         let now = Instant::now();
         let mut mixer = running(now);
+        assert!(mixer.is_playing() && !Mixer::default().is_playing());
         assert_eq!((mixer.last_sound(), mixer.last_ask()), (None, Some(now + ms(5))));
         mixer.start(flat(20, 0.5), 1.0, now + ms(150));
         hear(&mut mixer, now + ms(10), 100, true);

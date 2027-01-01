@@ -2,14 +2,22 @@
 
 use super::Moment;
 use std::f32::consts::{PI, TAU};
+use std::sync::{Arc, OnceLock};
 
 /// Samples in a second.
 pub const RATE: u32 = 48_000;
 /// How loud all of them are together. Chosen by ear, next to Steam's own sounds.
 const LEVEL: f32 = 1.0;
 
+/// The same as [`samples`], calculated only once.
+pub fn ready(moment: Moment) -> Arc<[f32]> {
+    static ALL: [OnceLock<Arc<[f32]>>; 7] = [const { OnceLock::new() }; 7];
+    let all = || samples(moment).into();
+    ALL.get(moment as usize).map_or_else(all, |one| one.get_or_init(all).clone())
+}
+
 /// What is heard, from -1 to 1.
-pub fn samples(moment: Moment) -> Vec<f32> {
+fn samples(moment: Moment) -> Vec<f32> {
     let (sound, loud) = match moment {
         Moment::Move => (Sound::new(170.0).tone(0.0, 587.3, 0.028, 1.0), -33.0),
         Moment::Choose => (Sound::new(420.0).tone(0.0, 587.3, 0.050, 0.8).tone(62.0, 880.0, 0.085, 1.0), -28.0),
@@ -169,6 +177,7 @@ mod tests {
     fn a_sound_is_the_same_each_time_and_unlike_the_others() {
         for (i, moment) in ALL.into_iter().enumerate() {
             assert_eq!(samples(moment), samples(moment));
+            assert_eq!(ready(moment)[..], samples(moment));
             assert!(ALL.into_iter().skip(i + 1).all(|other| samples(other) != samples(moment)), "{moment:?}");
         }
     }
