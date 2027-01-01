@@ -3122,7 +3122,7 @@ checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
 
 [[package]]
 name = "machinecove-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "machinecove-core",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "crc32fast",
  "machinecove-testkit",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-engine"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-gui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "gilrs",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-release"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "clap",
  "machinecove-engine",
@@ -3199,7 +3199,7 @@ dependencies = [
 
 [[package]]
 name = "machinecove-testkit"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "crc32fast",
  "flate2",
