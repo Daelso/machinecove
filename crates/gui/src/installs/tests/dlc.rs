@@ -395,10 +395,10 @@ fn a_choice_about_deleting_does_not_reach_a_dlc_that_comes_later() {
         assert_eq!(deletes(&mut view), !usual, "less goes in");
         // One that is ticked by itself.
         arrives(&mut view, "setup_later", &dlc("4", "Trees"));
-        assert_eq!(deletes(&mut view), usual);
+        assert!(!deletes(&mut view), "a yes was not about this one, and a no stays a no");
         let s = bench.looked(&mut view);
         choose(&mut view, &s, DELETE);
-        assert_eq!(deletes(&mut view), !usual, "now it is about this one too");
+        assert!(deletes(&mut view), "now it is about this one too");
     }
     // The usual start value has its reasons.
     let mut view = bench.view(&cave());

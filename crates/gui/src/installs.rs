@@ -566,9 +566,13 @@ fn deletes(choice: &Choice, view: &View) -> bool {
     let usual = view.settings.delete_installers && still_needed(choice).is_none();
     let Some(picks) = view.installers.picked(choice.game) else { return usual };
     let Some((on, asked)) = &picks.delete else { return usual };
+    if !on {
+        // Whatever else turns up, what the user wants to keep is kept.
+        return false;
+    }
     // A DLC that was ticked by itself since then was not meant. One that the user ticked was.
     let is_meant = |setup: &Setup| asked.contains(&setup.stamp) || picks.dlc(setup) == Some(true);
-    if choice.setups().all(is_meant) { *on } else { usual }
+    choice.setups().all(is_meant) || usual
 }
 
 fn before_installing(title: String, choice: &Choice, view: &View) -> Sheet {
