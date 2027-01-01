@@ -20,13 +20,14 @@ use grid::Step;
 use machinecove_engine::album::Album;
 use machinecove_engine::key::Keyring;
 use machinecove_engine::{Error, Result, here};
-use pad::Action;
+use pad::{Action, Front};
 use session::{Ask, Session};
 use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 use sound::Sounds;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use window::Window;
 
@@ -137,14 +138,18 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     let window = Window::new(app.as_weak(), session, settings, loader, pictures, finder, sounds);
     WINDOW.with(|w| *w.borrow_mut() = Some(window));
     with_window(Window::layout);
-    connect(&app);
+    let front = Arc::new(Front::default());
+    connect(&app, &front);
 
     let weak = app.as_weak();
     std::thread::spawn(move || {
-        pad::run(|action| {
+        pad::run(&front, |action| {
+            let front = front.clone();
             weak.upgrade_in_event_loop(move |app| {
-                app.set_keyboard(false);
-                with_window(|w| w.act(action));
+                if is_meant_for(&app, &front) {
+                    app.set_keyboard(false);
+                    with_window(|w| w.act(action));
+                }
             })
             .is_ok()
         });
@@ -177,14 +182,25 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     Ok(())
 }
 
-fn connect(app: &App) {
+/// Whether a press of the controller, which took a moment to get here, is still meant for this window.
+fn is_meant_for(app: &App, front: &Front) -> bool {
+    // The window knows a little before it tells.
+    front.tell(app.get_in_front());
+    front.listens()
+}
+
+fn connect(app: &App, front: &Arc<Front>) {
     app.window().on_close_requested(|| {
         let mut may_close = true;
         with_window(|w| may_close = w.may_close());
         if may_close { CloseRequestResponse::HideWindow } else { CloseRequestResponse::KeepWindowShown }
     });
     app.on_resized(|| later(Window::resized));
-    app.on_fronted(|is_in_front| later(move |w| w.front(is_in_front)));
+    let front = front.clone();
+    app.on_fronted(move |is_in_front| {
+        front.tell(is_in_front);
+        later(move |w| w.front(is_in_front));
+    });
     let weak = app.as_weak();
     app.on_pressed(move |key| {
         // Escape goes back, and opens the menu where there is nothing to go back to.
@@ -273,15 +289,16 @@ fn report(started: Instant, ready: Instant, frames: &[Instant]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slint::platform::WindowEvent::{KeyPressed, WindowActiveChanged};
+    use slint::platform::PointerEventButton;
+    use slint::platform::WindowEvent::{KeyPressed, PointerPressed, PointerReleased, WindowActiveChanged};
 
     /// The window as it is drawn, but without a screen.
-    struct Front {
+    struct Screen {
         app: App,
         told: Rc<RefCell<Vec<bool>>>,
     }
 
-    impl Front {
+    impl Screen {
         fn new() -> Self {
             i_slint_backend_testing::init_no_event_loop();
             let app = App::new().unwrap();
@@ -318,49 +335,95 @@ mod tests {
 
     #[test]
     fn the_window_is_in_front_as_long_as_it_is_the_active_one() {
-        let front = Front::new();
-        assert!(!front.app.get_in_front() && front.told().is_empty(), "not before it is");
-        assert_eq!(front.activate(true), [true]);
-        assert_eq!(front.activate(false), [false]);
-        assert_eq!(front.activate(true), [true]);
+        let screen = Screen::new();
+        assert!(!screen.app.get_in_front() && screen.told().is_empty(), "not before it is");
+        assert_eq!(screen.activate(true), [true]);
+        assert_eq!(screen.activate(false), [false]);
+        assert_eq!(screen.activate(true), [true]);
     }
 
     #[test]
     fn typing_does_not_change_which_window_is_in_front() {
-        let front = Front::new();
-        front.activate(true);
-        assert!(front.type_something().is_empty());
-        assert!(front.end_typing().is_empty());
-        front.type_something();
-        assert_eq!(front.activate(false), [false]);
-        assert_eq!(front.activate(true), [true], "such as after Steam's keyboard");
-        assert!(front.end_typing().is_empty());
-        assert_eq!(front.activate(false), [false]);
+        let screen = Screen::new();
+        screen.activate(true);
+        assert!(screen.type_something().is_empty());
+        assert!(screen.end_typing().is_empty());
+        screen.type_something();
+        assert_eq!(screen.activate(false), [false]);
+        assert_eq!(screen.activate(true), [true], "such as after Steam's keyboard");
+        assert!(screen.end_typing().is_empty());
+        assert_eq!(screen.activate(false), [false]);
     }
 
     #[test]
     fn a_controller_cannot_bring_a_window_in_the_background_to_the_front() {
-        let front = Front::new();
+        let screen = Screen::new();
         for _ in 0..2 {
-            assert!(front.type_something().is_empty());
-            assert!(front.end_typing().is_empty());
-            assert!(!front.app.get_in_front());
+            assert!(screen.type_something().is_empty());
+            assert!(screen.end_typing().is_empty());
+            assert!(!screen.app.get_in_front());
             // The next time it was active before.
-            front.activate(true);
-            front.activate(false);
+            screen.activate(true);
+            screen.activate(false);
         }
-        front.type_something();
-        front.end_typing();
-        assert_eq!(front.activate(true), [true]);
+        screen.type_something();
+        screen.end_typing();
+        assert_eq!(screen.activate(true), [true]);
     }
 
     #[test]
     fn only_the_window_in_front_gets_keys() {
         // Typing began while it was behind, and then it came to the front.
-        let front = Front::new();
-        front.type_something();
-        front.activate(true);
-        front.app.window().dispatch_event(KeyPressed { text: "a".into() });
-        assert!(front.app.get_in_front());
+        let screen = Screen::new();
+        screen.type_something();
+        screen.activate(true);
+        screen.app.window().dispatch_event(KeyPressed { text: "a".into() });
+        assert!(screen.app.get_in_front());
+    }
+
+    #[test]
+    fn presses_of_the_controller_are_meant_for_the_window_in_front() {
+        let (screen, front) = (Screen::new(), Front::default());
+        let is_meant = || is_meant_for(&screen.app, &front);
+        assert!(is_meant(), "nobody knows yet");
+        screen.activate(false);
+        assert!(is_meant(), "some systems say this of a new window");
+        for _ in 0..2 {
+            // It counts before the window has told anyone about the change.
+            screen.app.window().dispatch_event(WindowActiveChanged(true));
+            assert!(is_meant());
+            screen.app.window().dispatch_event(WindowActiveChanged(false));
+            assert!(!is_meant());
+        }
+    }
+
+    #[test]
+    fn typing_never_takes_the_controller_away_from_the_window_in_front() {
+        let (screen, front) = (Screen::new(), Front::default());
+        let is_meant = || is_meant_for(&screen.app, &front);
+        screen.activate(true);
+        for _ in 0..2 {
+            screen.type_something();
+            assert!(is_meant());
+            for text in ["\t", "a", "\t"] {
+                screen.app.window().dispatch_event(KeyPressed { text: text.into() });
+                screen.told();
+                assert!(is_meant(), "after {text:?}");
+            }
+            for (x, y) in [(20.0, 20.0), (1000.0, 700.0), (1000.0, 200.0)] {
+                let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+                screen.app.window().dispatch_event(PointerPressed { position, button });
+                screen.app.window().dispatch_event(PointerReleased { position, button });
+                screen.told();
+                assert!(is_meant(), "after a click at {x}, {y}");
+            }
+            // Steam's keyboard, which may take the focus.
+            screen.activate(false);
+            assert!(!is_meant());
+            screen.activate(true);
+            assert!(is_meant());
+            screen.end_typing();
+            assert!(is_meant());
+        }
     }
 }
