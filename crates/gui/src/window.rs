@@ -9,7 +9,8 @@ use crate::menu::{self, Act, Mark, Page, Sheet};
 use crate::pad::Action;
 use crate::picker::{About, Does, Picker};
 use crate::saves::{self, Do, SavesAsk, SavesNews, SavesPage};
-use crate::session::{Ask, CANCELLING, Entry, News, Session, State, View, Wait};
+use crate::session::{Ask, CANCELLING, Ending, Entry, News, Session, State, View, Wait};
+use crate::sound::{Moment, Sounds};
 use crate::ui::{App, Heading, Pic, Row, Tile};
 use machinecove_engine::art::painted;
 use machinecove_engine::settings::Settings;
@@ -44,6 +45,7 @@ pub struct Window {
     /// For the picture pages, so that they and the grid do not wait for each other.
     picker_loader: Loader,
     finder: Finder,
+    sounds: Sounds,
     view: View,
     /// Whether the first view has arrived.
     ready: bool,
@@ -92,6 +94,7 @@ impl Window {
         loader: Loader,
         picker_loader: Loader,
         finder: Finder,
+        sounds: Sounds,
     ) -> Self {
         let (tiles, pics) = (Rc::new(VecModel::default()), Rc::new(VecModel::default()));
         if let Some(app) = app.upgrade() {
@@ -104,6 +107,7 @@ impl Window {
             loader,
             picker_loader,
             finder,
+            sounds,
             view: View { settings, ..View::default() },
             ready: false,
             entries: Vec::new(),
@@ -133,33 +137,76 @@ impl Window {
         }
     }
 
-    // ---- buttons
+    // ---- presses. Each makes one sound at most. What it did says which one.
 
     pub fn act(&mut self, action: Action) {
+        self.press(|w| w.on_button(action));
+    }
+
+    pub fn choose(&mut self, row: usize) {
+        self.press(|w| w.on_row(row));
+    }
+
+    pub fn typed(&mut self, text: &str) {
+        self.press(|w| w.on_text(text));
+    }
+
+    pub fn point_at_tile(&mut self, tile: usize) {
+        self.press(|w| w.on_tile(tile));
+    }
+
+    pub fn point_at_picture(&mut self, item: usize) {
+        self.press(|w| w.on_picture(item));
+    }
+
+    /// If the press itself has no sound, it may still have taken the lamp somewhere else.
+    fn press(&mut self, does: impl FnOnce(&mut Self) -> Option<Moment>) {
+        let before = self.lamp();
+        let moment = does(self).or_else(|| (self.lamp() != before).then_some(Moment::Move));
+        if let Some(moment) = moment {
+            self.sound(moment);
+        }
+    }
+
+    /// Where the lamp is: in the grid, in the panel and among the pictures.
+    fn lamp(&mut self) -> (usize, Option<usize>, Option<usize>) {
+        (self.at, self.pages.last().map(|(_, at)| *at), self.picker().map(|picker| picker.at))
+    }
+
+    /// The end of the window is silent, whatever leads to it.
+    fn sound(&mut self, moment: Moment) {
+        if !self.is_over && !self.is_closing {
+            self.sounds.play(moment);
+        }
+    }
+
+    fn on_button(&mut self, action: Action) -> Option<Moment> {
         if self.is_waiting() {
             if self.busy.as_ref().is_some_and(|wait| wait.can_stop) && action == Action::Back {
                 self.cancel();
+                return Some(Moment::Back);
             }
-            return;
+            return None;
         }
         if self.typing.is_some() {
-            match action {
-                Action::Back | Action::Menu => self.stop_typing(),
-                Action::Choose => {
-                    if let Some(app) = self.app.upgrade() {
-                        self.typed(&app.invoke_typed_text());
-                    }
+            return match action {
+                Action::Back | Action::Menu => {
+                    self.stop_typing();
+                    Some(Moment::Back)
                 }
-                _ => {}
-            }
-            return;
+                Action::Choose => {
+                    let text = self.app.upgrade()?.invoke_typed_text();
+                    self.on_text(&text)
+                }
+                _ => None,
+            };
         }
         if self.pages.is_empty() {
-            self.act_on_grid(action);
+            self.act_on_grid(action)
         } else if self.has_pictures() {
-            self.act_on_pictures(action);
+            self.act_on_pictures(action)
         } else {
-            self.act_on_sheet(action);
+            self.act_on_sheet(action)
         }
     }
 
@@ -174,35 +221,31 @@ impl Window {
         self.show_sheet();
     }
 
-    fn act_on_grid(&mut self, action: Action) {
+    fn act_on_grid(&mut self, action: Action) -> Option<Moment> {
         match action {
             Action::Move(step) => {
                 self.at = self.grid.go(self.at, &mut self.column, step);
                 self.scroll = self.grid.reveal(self.at, self.scroll);
                 self.refresh();
+                return None;
             }
             Action::Choose => match self.lit().cloned() {
-                Some(entry) if entry.state.can_tick() => self.toggle(&entry),
+                Some(entry) if entry.state.can_tick() => return self.toggle(&entry),
                 Some(entry) => self.open(installs::page_of(&entry)),
                 None => self.open(Page::Browse(None)),
             },
             Action::Options => {
-                if let Some(entry) = self.lit() {
-                    let page = installs::page_of(entry);
-                    self.open(page);
-                }
+                let page = installs::page_of(self.lit()?);
+                self.open(page);
             }
-            Action::Add => {
-                if self.ready {
-                    self.open(Page::Confirm);
-                }
-            }
+            Action::Add if self.ready => self.open(Page::Confirm),
             Action::Menu => self.open(Page::Main),
-            Action::Back => {}
+            Action::Add | Action::Back => return None,
         }
+        Some(Moment::Choose)
     }
 
-    fn act_on_sheet(&mut self, action: Action) {
+    fn act_on_sheet(&mut self, action: Action) -> Option<Moment> {
         let rows = self.sheet.rows.len();
         match action {
             Action::Move(step) => {
@@ -211,24 +254,32 @@ impl Window {
                     Step::Down => 1,
                     Step::PageUp => -6,
                     Step::PageDown => 6,
-                    Step::Left | Step::Right => return,
+                    Step::Left | Step::Right => return None,
                 };
                 let at = self.pages.last().map_or(0, |(_, at)| *at);
                 self.point(at.saturating_add_signed(by).min(rows.saturating_sub(1)));
+                None
             }
-            Action::Choose => self.choose(self.pages.last().map_or(0, |(_, at)| *at)),
-            Action::Back => self.back(1),
-            Action::Menu => self.back(usize::MAX),
-            Action::Add | Action::Options => {}
+            Action::Choose => self.on_row(self.pages.last().map_or(0, |(_, at)| *at)),
+            Action::Back => self.go_back(1),
+            Action::Menu => self.go_back(usize::MAX),
+            Action::Add | Action::Options => None,
         }
+    }
+
+    /// The menu button does nothing in the introduction, which has to be read or left page by page.
+    fn go_back(&mut self, pages: usize) -> Option<Moment> {
+        let before = self.pages.len();
+        self.back(pages);
+        (self.pages.len() < before).then_some(Moment::Back)
     }
 
     fn lit(&self) -> Option<&Entry> {
         self.entries.get(*self.order.get(self.at)?)
     }
 
-    fn toggle(&mut self, entry: &Entry) {
-        let Some(game) = &entry.game else { return };
+    fn toggle(&mut self, entry: &Entry) -> Option<Moment> {
+        let game = entry.game.as_ref()?;
         let settings = menu::choose(&self.view.settings, &game.place, |c| c.include = Some(!entry.ticked));
         // Shown at once; the worker's answer follows a moment later.
         if let Some(e) = self.entries.iter_mut().find(|e| e.key == entry.key) {
@@ -236,6 +287,7 @@ impl Window {
         }
         self.save(settings);
         self.refresh();
+        Some(turned(!entry.ticked))
     }
 
     fn save(&mut self, settings: Settings) {
@@ -296,15 +348,19 @@ impl Window {
         }
     }
 
-    pub fn choose(&mut self, row: usize) {
+    fn on_row(&mut self, row: usize) -> Option<Moment> {
         if self.is_waiting() || self.typing.is_some() {
-            return;
+            return None;
         }
         self.point(row);
-        let Some(act) = self.sheet.rows.get(row).map(|r| r.act.clone()) else { return };
+        let (act, mark) = self.sheet.rows.get(row).map(|r| (r.act.clone(), r.mark))?;
+        let moment = if let Mark::Switch(was_on) = mark { turned(!was_on) } else { Moment::Choose };
         match act {
-            Act::Open(page) => self.open(page),
-            Act::Back => self.back(1),
+            Act::Open(page) => {
+                self.open(page);
+                return Some(Moment::Choose);
+            }
+            Act::Back => return self.go_back(1),
             Act::Save(settings, back) => {
                 self.save(*settings);
                 self.back(back);
@@ -326,20 +382,17 @@ impl Window {
             }
             Act::Install(id) => self.session.ask(Ask::Install(id)),
             Act::Type(key) => {
-                if let Some(title) = self.title_of(&key) {
-                    self.start_typing(Typing::Title(key), &title);
-                }
+                let title = self.title_of(&key)?;
+                self.start_typing(Typing::Title(key), &title);
             }
             Act::TypeLaunch(key) => {
-                let entry = self.entries.iter().find(|e| e.key == key);
-                if let Some(line) = entry.and_then(|e| menu::launch_to_type(e, &self.view.settings)) {
-                    self.start_typing(Typing::Launch(key), &line);
-                }
+                let entry = self.entries.iter().find(|e| e.key == key)?;
+                let line = menu::launch_to_type(entry, &self.view.settings)?;
+                self.start_typing(Typing::Launch(key), &line);
             }
             Act::Search(key) => {
-                if let Some(title) = self.title_of(&key) {
-                    self.start_typing(Typing::Search(key), &title);
-                }
+                let title = self.title_of(&key)?;
+                self.start_typing(Typing::Search(key), &title);
             }
             Act::TakeKey => self.session.ask(Ask::TakeKey),
             Act::ForgetKey => self.session.ask(Ask::ForgetKey),
@@ -347,7 +400,12 @@ impl Window {
                 if matches!(self.pages.last(), Some((Page::Saves(SavesPage::DriveMissing(..)), _))) {
                     self.pages.pop();
                 }
+                // Its row says "Not now".
+                let is_no = ask == SavesAsk::DeclineList;
                 self.ask_about_saves(ask);
+                if is_no {
+                    return Some(Moment::Back);
+                }
             }
             Act::Saves(Do::Tick(key, place)) => {
                 self.view.saves.tick(&key, &place);
@@ -366,7 +424,10 @@ impl Window {
                 self.back(pages);
             }
             Act::Installs(InstallsDo::Ask(ask)) => self.ask_about_installs(ask),
-            Act::Installs(InstallsDo::Close) => self.cancel_and_close(),
+            Act::Installs(InstallsDo::Close) => {
+                self.cancel_and_close();
+                return None;
+            }
             Act::EndIntro => {
                 self.save_introduced();
                 self.pages.clear();
@@ -375,9 +436,13 @@ impl Window {
                 }
                 self.show_sheet();
             }
-            Act::Quit => self.quit(),
-            Act::Nothing => {}
+            Act::Quit => {
+                self.quit();
+                return None;
+            }
+            Act::Nothing => return None,
         }
+        Some(moment)
     }
 
     fn ask_about_saves(&mut self, ask: SavesAsk) {
@@ -460,9 +525,9 @@ impl Window {
         }
     }
 
-    pub fn typed(&mut self, text: &str) {
-        match self.typing.clone() {
-            Some(Typing::Title(key)) => {
+    fn on_text(&mut self, text: &str) -> Option<Moment> {
+        match self.typing.clone()? {
+            Typing::Title(key) => {
                 let entry = self.entries.iter().find(|e| e.key == key);
                 let settings = entry.and_then(|e| menu::renamed(e, &self.view.settings, text));
                 // First, because the rows of the page below hold a copy of the settings.
@@ -471,7 +536,7 @@ impl Window {
                 }
                 self.back(1);
             }
-            Some(Typing::Launch(key)) => {
+            Typing::Launch(key) => {
                 let entry = self.entries.iter().find(|e| e.key == key);
                 let settings = entry.and_then(|e| menu::launch_typed(e, &self.view.settings, text));
                 self.stop_typing();
@@ -480,14 +545,14 @@ impl Window {
                 }
                 self.show_sheet();
             }
-            Some(Typing::Search(key)) => {
+            Typing::Search(key) => {
                 let term: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
                 self.stop_typing();
                 self.pages.retain(|(p, _)| !matches!(p, Page::CoverSearch(_) | Page::CoverGame(..)));
                 self.open(Page::CoverGame(key, Some(term).filter(|t| !t.is_empty())));
             }
-            None => {}
         }
+        Some(Moment::Choose)
     }
 
     // ---- pictures to choose from
@@ -502,25 +567,25 @@ impl Window {
         self.pickers.iter_mut().rfind(|p| p.page == *page)
     }
 
-    fn act_on_pictures(&mut self, action: Action) {
+    fn act_on_pictures(&mut self, action: Action) -> Option<Moment> {
         match action {
             Action::Move(step) => {
                 if let Some(picker) = self.picker() {
                     picker.go(step);
                 }
                 self.draw_pictures();
+                None
             }
             Action::Choose => self.pick(),
-            Action::Back => self.back(1),
-            Action::Menu => self.back(usize::MAX),
-            Action::Add | Action::Options => {}
+            Action::Back => self.go_back(1),
+            Action::Menu => self.go_back(usize::MAX),
+            Action::Add | Action::Options => None,
         }
     }
 
-    fn pick(&mut self) {
-        let Some(does) = self.picker().and_then(|p| p.lit()).map(|i| i.does.clone()) else { return };
-        match does {
-            Does::Back => self.back(1),
+    fn pick(&mut self) -> Option<Moment> {
+        match self.picker()?.lit()?.does.clone() {
+            Does::Back => return self.go_back(1),
             Does::Open(pages) => {
                 let search =
                     pages.iter().find_map(|p| if let Page::CoverSearch(key) = p { Some(key.clone()) } else { None });
@@ -532,28 +597,26 @@ impl Window {
             }
             Does::Wear(wear) => {
                 let key = self.picker().map(|p| p.key().to_string()).unwrap_or_default();
-                let game = self.entries.iter().find(|e| e.key == key).and_then(|e| e.game.as_ref());
-                if let Some(place) = game.map(|g| g.place.clone()) {
-                    self.busy = Some("Getting the picture".into());
-                    self.show_sheet();
-                    self.session.ask(Ask::Dress(place, wear));
-                }
+                let place = self.entries.iter().find(|e| e.key == key)?.game.as_ref()?.place.clone();
+                self.busy = Some("Getting the picture".into());
+                self.show_sheet();
+                self.session.ask(Ask::Dress(place, wear));
             }
         }
+        Some(Moment::Choose)
     }
 
-    pub fn point_at_picture(&mut self, item: usize) {
+    fn on_picture(&mut self, item: usize) -> Option<Moment> {
         if !self.has_pictures() {
-            return;
+            return None;
         }
-        if self.picker().is_some_and(|p| p.at == item) {
-            self.pick();
-        } else {
-            if let Some(picker) = self.picker() {
-                picker.point(item);
-            }
-            self.draw_pictures();
+        let picker = self.picker()?;
+        if picker.at == item {
+            return self.pick();
         }
+        picker.point(item);
+        self.draw_pictures();
+        None
     }
 
     pub fn wheel_pictures(&mut self, by: f32) {
@@ -855,7 +918,8 @@ impl Window {
             }
             News::Saves(news) => self.hear_of_saves(*news),
             News::Installs(news) => self.hear_of_installs(*news),
-            News::Note { title, text } => {
+            News::Note { title, text, ending } => {
+                self.ended(ending);
                 self.behind = false;
                 if self.installing.is_none() {
                     self.busy = None;
@@ -870,6 +934,7 @@ impl Window {
             }
             News::Dressed { chosen, text } => {
                 let title = if chosen.is_some() { "The picture is set" } else { "That did not work" };
+                self.ended(if chosen.is_some() { Ending::Well } else { Ending::Badly });
                 if let Some(settings) = chosen {
                     // Only what the worker chose. Everything else may be newer here.
                     for (place, choice) in settings.choices {
@@ -883,7 +948,8 @@ impl Window {
                 self.busy = None;
                 self.open(Page::Note { title: title.into(), text });
             }
-            News::Key { has_key, title, text } => {
+            News::Key { has_key, title, text, ending } => {
+                self.ended(ending);
                 self.view.has_key = has_key;
                 self.busy = None;
                 if matches!(self.pages.last(), Some((Page::Key, _))) {
@@ -897,9 +963,18 @@ impl Window {
         }
     }
 
+    fn ended(&mut self, ending: Ending) {
+        match ending {
+            Ending::Well => self.sound(Moment::Done),
+            Ending::Badly => self.sound(Moment::Failed),
+            Ending::Quietly => {}
+        }
+    }
+
     fn hear_of_saves(&mut self, news: SavesNews) {
         match news {
-            SavesNews::Done { key, title, text, worked } => {
+            SavesNews::Done { key, title, text, worked, ending } => {
+                self.ended(ending);
                 self.busy = None;
                 self.view.saves.look_again();
                 if let Some(key) = &key {
@@ -946,6 +1021,7 @@ impl Window {
                 self.ask_about_installs(InstallsAsk::End(finished));
             }
             InstallsNews::End(finished) => {
+                self.ended(Ending::Well);
                 self.busy = None;
                 // The page about the installer has served. A message that nobody has read has not.
                 self.pages.retain(|(page, _)| matches!(page, Page::Note { .. }));
@@ -958,7 +1034,8 @@ impl Window {
                 self.open(Page::Installs(InstallsPage::Done(finished)));
                 self.close_if_wanted();
             }
-            InstallsNews::Over { title, text, worked } => {
+            InstallsNews::Over { title, text, worked, ending } => {
+                self.ended(ending);
                 (self.busy, self.installing) = (None, None);
                 self.drop_question();
                 if worked {
@@ -1050,14 +1127,14 @@ impl Window {
         self.draw_pictures();
     }
 
-    pub fn point_at_tile(&mut self, tile: usize) {
+    fn on_tile(&mut self, tile: usize) -> Option<Moment> {
         let place = self.order.iter().position(|t| *t == tile).unwrap_or(0);
         if place == self.at {
-            self.act(Action::Choose);
-        } else {
-            self.at = place;
-            self.layout();
+            return self.on_button(Action::Choose);
         }
+        self.at = place;
+        self.layout();
+        None
     }
 
     pub fn wheel(&mut self, by: f32) {
@@ -1238,6 +1315,11 @@ fn lettering(title: &str) -> f32 {
     let by_word = 142.0 / longest;
     let by_area = (142.0 * 170.0 / (wide(title) * 1.35)).sqrt();
     by_word.min(by_area).clamp(17.0, 42.0)
+}
+
+/// The sound of a switch that is now on, or off.
+fn turned(on: bool) -> Moment {
+    if on { Moment::On } else { Moment::Off }
 }
 
 #[cfg(test)]

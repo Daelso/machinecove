@@ -3,7 +3,7 @@
 
 use crate::installs;
 use crate::menu::{Act, Page, Row, Sheet};
-use crate::session::{Entry, View};
+use crate::session::{Ending, Entry, View};
 use jiff::{ToSpan, Zoned};
 use machinecove_core::names::shown;
 use machinecove_core::saves::{Kind, Place, Root};
@@ -85,6 +85,16 @@ pub enum SavesAsk {
 }
 
 impl SavesAsk {
+    /// How it ends for the user if it works. A choice is not work, even if the worker has to note it.
+    pub fn ending(&self) -> Ending {
+        match self {
+            Self::BackUp { .. } | Self::Restore { .. } | Self::Delete(..) | Self::Settle | Self::FetchList => {
+                Ending::Well
+            }
+            _ => Ending::Quietly,
+        }
+    }
+
     /// What the user waits for, in words. `None` for what a page only looks up.
     pub fn busy(&self) -> Option<&'static str> {
         Some(match self {
@@ -124,6 +134,7 @@ pub enum SavesNews {
         title: String,
         text: String,
         worked: bool,
+        ending: Ending,
     },
     DriveMissing(PathBuf, SavesAsk),
     /// The copy from before a restore that the user wants to give up is not there.

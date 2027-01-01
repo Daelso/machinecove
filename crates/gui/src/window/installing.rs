@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::installs::Together;
-use crate::session::Core;
+use crate::session::{Core, Ending};
+use crate::sound::tests::Ear;
 use machinecove_engine::album::Album;
 use machinecove_engine::installs::{Case, Decision, Done, Order, Unsettled, WorkCopy};
 use machinecove_engine::key::Keyring;
@@ -15,6 +16,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, sync_channel};
+
+mod sounding;
 
 const TITLE: &str = "Dark Cave";
 const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -131,9 +134,10 @@ impl World {
         let loader = || Loader::start(album.clone(), &lookups, |_, _| ());
         let ring = Keyring::new(&self.data(), self.dir.path());
         let finder = Finder::start(album.clone(), ring, &lookups, |_, _| ());
-        let window = Window::new(slint::Weak::default(), session, settings, loader(), loader(), finder);
+        let ear = Ear::default();
+        let window = Window::new(slint::Weak::default(), session, settings, loader(), loader(), finder, ear.sounds());
         window.session.ask(Ask::Scan);
-        Desk { window, news, steps: Vec::new() }
+        Desk { window, news, steps: Vec::new(), ear }
     }
 
     /// The same, once the list of games is there.
@@ -166,6 +170,8 @@ struct Desk {
     news: Receiver<News>,
     /// What the user saw while waiting.
     steps: Vec<Wait>,
+    /// What would be heard.
+    ear: Ear,
 }
 
 impl Desk {
@@ -525,7 +531,11 @@ fn a_message_during_an_install_waits_until_it_is_over() {
     desk.choose("Install");
     desk.until_step("Unpacking");
     desk.window.hear(News::Busy(None));
-    desk.window.hear(News::Note { title: "Not kept".into(), text: "The settings could not be saved.".into() });
+    desk.window.hear(News::Note {
+        title: "Not kept".into(),
+        text: "The settings could not be saved.".into(),
+        ending: Ending::Badly,
+    });
     desk.says("Installing Dark Cave", "Unpacking");
     desk.until_over();
     desk.says("Dark Cave is installed", "");

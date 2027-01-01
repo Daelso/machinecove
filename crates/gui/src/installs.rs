@@ -8,7 +8,7 @@ use dlc::{Choice, in_language, short_name};
 
 use crate::menu::{Act, Mark, Page, Row, Sheet};
 use crate::saves::{back, count, first_few, page, readable, readable_text, so_far, start};
-use crate::session::{Entry, State, View, Wait, name};
+use crate::session::{Ending, Entry, State, View, Wait, name};
 use machinecove_core::gog::{Language, Wants};
 use machinecove_core::names::shown;
 use machinecove_engine::installs::read::{Refusal, Setup, Stamp};
@@ -115,18 +115,19 @@ pub enum InstallsNews {
         title: String,
         text: String,
         worked: bool,
+        ending: Ending,
     },
 }
 
 impl InstallsNews {
     pub fn failed(why: &str) -> Self {
-        Self::Over { title: "That did not work".into(), text: whole(why), worked: false }
+        Self::Over { title: "That did not work".into(), text: whole(why), worked: false, ending: Ending::Badly }
     }
 
     /// The error says what became of the game.
     pub fn cancelled(why: &str) -> Self {
         let text = whole(why.strip_prefix("Cancelled. ").unwrap_or(why));
-        Self::Over { title: "Cancelled".into(), text, worked: false }
+        Self::Over { title: "Cancelled".into(), text, worked: false, ending: Ending::Quietly }
     }
 
     pub fn decided(decision: Decision) -> Self {
@@ -136,7 +137,11 @@ impl InstallsNews {
             Decision::DeleteInstaller => ("Deleted", "The rest of the installer is gone. The game stays installed."),
             Decision::KeepInstaller => ("Kept", "The rest of the installer stays, and MachineCove does not ask again."),
         };
-        Self::Over { title: title.into(), text: text.into(), worked: true }
+        let ending = match decision {
+            Decision::RemoveCopy | Decision::DeleteInstaller => Ending::Well,
+            Decision::KeepFolder | Decision::KeepInstaller => Ending::Quietly,
+        };
+        Self::Over { title: title.into(), text: text.into(), worked: true, ending }
     }
 }
 

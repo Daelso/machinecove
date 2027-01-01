@@ -91,6 +91,17 @@ pub enum Wear {
     Store(Match),
 }
 
+/// How something ended, for what the user hears. Its title or text may say more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// The user asked for it, and it is done.
+    Well,
+    /// The user asked for it, and it did not work.
+    Badly,
+    /// It was cancelled, or only tells something, or nobody asked.
+    Quietly,
+}
+
 #[derive(Debug, Clone)]
 pub enum News {
     View(Box<View>),
@@ -105,6 +116,7 @@ pub enum News {
     Note {
         title: String,
         text: String,
+        ending: Ending,
     },
     /// What came of picking a picture. With the new choice for the game in this folder, unless it failed.
     Dressed {
@@ -116,6 +128,7 @@ pub enum News {
         has_key: bool,
         title: String,
         text: String,
+        ending: Ending,
     },
     /// The helper takes over from here.
     Leave,
@@ -249,11 +262,14 @@ impl Session {
         std::thread::spawn(move || {
             if let Some(report) = errand::take_report(&core.data) {
                 let title = if report.worked { "Done" } else { "That did not work" };
-                news(News::Note { title: title.into(), text: report.text });
+                // Old news by now, and sound may not be back after the change of mode.
+                news(News::Note { title: title.into(), text: report.text, ending: Ending::Quietly });
             }
             // Before anything can be started or looked at: saves may be only half in place.
             core.settle_quietly(&news);
             core.settle_installs(&news);
+            // What the window asks first is not the user's wish.
+            let mut is_first = true;
             loop {
                 let ask = match receive.recv_timeout(LOOK_AGAIN) {
                     Ok(ask) => ask,
@@ -261,13 +277,21 @@ impl Session {
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
+                let was_asked = !std::mem::take(&mut is_first) && !matches!(ask, Ask::LookAgain);
                 if let Err(e) = core.answer(ask, &news) {
+                    let ending = if was_asked { Ending::Badly } else { Ending::Quietly };
                     news(News::Busy(None));
-                    news(News::Note { title: "That did not work".into(), text: e.to_string() });
+                    news(News::Note { title: "That did not work".into(), text: e.to_string(), ending });
                 }
             }
         });
         Self { send, lookups, stop }
+    }
+
+    /// Without a worker: nothing that is asked happens.
+    #[cfg(test)]
+    pub fn deaf() -> Self {
+        Self { send: channel().0, lookups: Lookups::new(false), stop: Arc::default() }
     }
 
     /// The switch that all parts of the window share.
@@ -454,7 +478,7 @@ impl Core {
             Ask::ForgetKey => {
                 self.ring.forget()?;
                 let text = "Covers you already picked stay.".into();
-                news(News::Key { has_key: false, title: "The key is gone".into(), text });
+                news(News::Key { has_key: false, title: "The key is gone".into(), text, ending: Ending::Quietly });
                 return Ok(());
             }
             Ask::Saves(ask) => {
@@ -631,12 +655,14 @@ impl Core {
     fn take_key(&self, news: &dyn Fn(News)) {
         if !self.lookups.are_on() {
             let text = "Turn on \"Look for pictures online\" in the settings first. The key is tried there.".into();
-            news(News::Key { has_key: self.ring.key().is_some(), title: "Looking online is off".into(), text });
+            let (title, ending) = ("Looking online is off".into(), Ending::Quietly);
+            news(News::Key { has_key: self.ring.key().is_some(), title, text, ending });
             return;
         }
         news(News::Busy(Some("Trying the key".into())));
         let result = self.ring.adopt(&Web::brief(&self.lookups));
         news(News::Busy(None));
+        let ending = if matches!(result, Ok(Adopted::Yes)) { Ending::Well } else { Ending::Badly };
         let (title, text) = match result {
             Ok(Adopted::Yes) => (
                 "The key works",
@@ -652,7 +678,7 @@ impl Core {
             ),
             Err(_) => ("Not now", "SteamGridDB cannot be reached. The file stays, so try again later.".to_string()),
         };
-        news(News::Key { has_key: self.ring.key().is_some(), title: title.into(), text });
+        news(News::Key { has_key: self.ring.key().is_some(), title: title.into(), text, ending });
     }
 
     fn with_saves<T>(&mut self, f: impl FnOnce(&Saves, &dyn Fn(u32) -> Option<Subject>) -> Result<T>) -> Result<T> {
@@ -726,6 +752,7 @@ impl Core {
         let teller = Teller::new(news, &stop, self.pause, &in_words);
         let is_lookup = ask.busy().is_none();
         let again = ask.clone();
+        let mut ending = ask.ending();
         // The game it was about, the heading and the text.
         let result: std::result::Result<(Option<String>, &str, String), SavesTrouble> = match ask {
             SavesAsk::General => {
@@ -800,7 +827,12 @@ impl Core {
                 .map_err(Into::into),
             SavesAsk::Settle => self
                 .settle(&teller)
-                .map(|(text, is_over)| (None, if is_over { "Done" } else { "Not finished yet" }, text.join("\n")))
+                .map(|(text, is_over)| {
+                    if !is_over {
+                        ending = Ending::Badly;
+                    }
+                    (None, if is_over { "Done" } else { "Not finished yet" }, text.join("\n"))
+                })
                 .map_err(Into::into),
             SavesAsk::GiveUp(key, without_copy) => {
                 let library = Library::load(&cove::library(&self.data)).unwrap_or_default();
@@ -851,11 +883,17 @@ impl Core {
         say(SavesNews::General(self.general()));
         let (key, title, text, worked) = match result {
             Ok((key, title, text)) => (key, title, text, true),
-            Err(_) if teller.was_stopped.get() => (None, "Cancelled", "Your saves are as they were.".into(), false),
+            Err(_) if teller.was_stopped.get() => {
+                ending = Ending::Quietly;
+                (None, "Cancelled", "Your saves are as they were.".into(), false)
+            }
             Err(SavesTrouble::DriveMissing(path)) => return say(SavesNews::DriveMissing(path, here_this_once(again))),
-            Err(SavesTrouble::Other(e)) => (None, "That did not work", e.to_string(), false),
+            Err(SavesTrouble::Other(e)) => {
+                ending = Ending::Badly;
+                (None, "That did not work", e.to_string(), false)
+            }
         };
-        say(SavesNews::Done { key, title: title.into(), text, worked });
+        say(SavesNews::Done { key, title: title.into(), text, worked, ending });
     }
 
     /// Finishes interrupted restores, and says what came of each.
@@ -902,7 +940,8 @@ impl Core {
         let text = self.settle(&teller).map_or_else(|e| vec![e.to_string()], |(text, _)| text);
         news(News::Busy(None));
         if !text.is_empty() {
-            news(News::Note { title: "An unfinished restore".into(), text: text.join("\n") });
+            let (title, text) = ("An unfinished restore".into(), text.join("\n"));
+            news(News::Note { title, text, ending: Ending::Quietly });
         }
     }
 
@@ -930,7 +969,8 @@ impl Core {
         };
         news(News::Busy(None));
         if !text.is_empty() {
-            news(News::Note { title: "An unfinished install".into(), text: text.join("\n") });
+            let (title, text) = ("An unfinished install".into(), text.join("\n"));
+            news(News::Note { title, text, ending: Ending::Quietly });
         }
     }
 
@@ -973,7 +1013,9 @@ impl Core {
         say(InstallsNews::Unsettled(self.unsettled()));
         say(answer);
         if let Err(e) = shown {
-            news(News::Note { title: "That did not work".into(), text: e.to_string() });
+            let (title, text) = ("That did not work".into(), e.to_string());
+            // The answer had its own sound.
+            news(News::Note { title, text, ending: Ending::Quietly });
         }
     }
 
@@ -1010,7 +1052,7 @@ impl Core {
         if let Some(text) = pictures {
             news(News::Busy(None));
             news(News::View(Box::new(self.view()?)));
-            news(News::Note { title: "Done".into(), text });
+            news(News::Note { title: "Done".into(), text, ending: Ending::Well });
             return Ok(());
         }
         if gaming || here::started_by_steam() {
@@ -1027,7 +1069,7 @@ impl Core {
         let text = self.with_cove(|core, cove| errand::perform(cove, &core.settings, errand, &mut |step| say(step)))?;
         news(News::Busy(None));
         news(News::View(Box::new(self.view()?)));
-        news(News::Note { title: "Done".into(), text });
+        news(News::Note { title: "Done".into(), text, ending: Ending::Well });
         Ok(())
     }
 }
@@ -1078,24 +1120,26 @@ fn update(news: &dyn Fn(News)) -> Result<()> {
     if here::installed()?.kind == here::Kind::Flatpak {
         let updated = here::update_flatpak()?;
         news(News::Busy(None));
-        let (title, text) = if updated {
-            ("Updated", "Close MachineCove and open it again to use the new version.".to_string())
+        let (title, text, ending) = if updated {
+            ("Updated", "Close MachineCove and open it again to use the new version.".to_string(), Ending::Well)
         } else {
-            ("Up to date", format!("MachineCove {} is the newest version.", here::VERSION))
+            ("Up to date", format!("MachineCove {} is the newest version.", here::VERSION), Ending::Quietly)
         };
-        news(News::Note { title: title.into(), text });
+        news(News::Note { title: title.into(), text, ending });
         return Ok(());
     }
-    let (title, text) = here::with_updater(&Web::patient(), |updater| {
+    let (title, text, ending) = here::with_updater(&Web::patient(), |updater| {
         let Some(release) = updater.check()? else {
-            return Ok(("Up to date".into(), format!("MachineCove {} is the newest version.", here::VERSION)));
+            let text = format!("MachineCove {} is the newest version.", here::VERSION);
+            return Ok(("Up to date".into(), text, Ending::Quietly));
         };
         news(News::Busy(Some(format!("Downloading version {}", release.version))));
         updater.install(&release)?;
-        Ok((format!("Updated to {}", release.version), "Close MachineCove and open it again to use it.".to_string()))
+        let text = "Close MachineCove and open it again to use it.".to_string();
+        Ok((format!("Updated to {}", release.version), text, Ending::Well))
     })?;
     news(News::Busy(None));
-    news(News::Note { title, text });
+    news(News::Note { title, text, ending });
     Ok(())
 }
 
