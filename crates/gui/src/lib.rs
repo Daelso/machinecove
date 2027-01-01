@@ -10,6 +10,8 @@ mod pad;
 mod picker;
 mod saves;
 mod session;
+#[allow(dead_code)] // Until the window uses it.
+mod sound;
 mod window;
 
 use clap::Args;
