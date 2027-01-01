@@ -191,6 +191,8 @@ next start.
 - **Installing was interrupted.** The power went, for example. The page of the game says what is left, and nothing is
   deleted until you decide.
 - **Not ready, or still copying.** Files are still arriving, or changed less than a minute ago.
+- **No sound after the trip to Desktop Mode.** Seen once on a Steam Machine, on HDMI, and never again in later tries.
+  Restarting the machine brought it back.
 - **Take back the last change.** Menu → Take back the last change. Everything you did in Steam since then stays.
 - **Go back to an older backup of Steam's files.** `machinecove restore` lists the last ten. This has nothing to do with
   saves. It puts back Steam's complete files, so it
