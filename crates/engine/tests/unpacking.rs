@@ -21,6 +21,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -562,6 +563,16 @@ fn threads() -> usize {
     fs::read_dir("/proc/self/task").unwrap().count()
 }
 
+/// Waits until there are only so many threads, and says how many there are. Linux lists a thread for a moment longer
+/// than it takes to join it.
+fn threads_down_to(expected: usize) -> usize {
+    let end = Instant::now() + Duration::from_secs(2);
+    while threads() > expected && Instant::now() < end {
+        thread::sleep(Duration::from_millis(1));
+    }
+    threads()
+}
+
 /// Not a test of its own: this is the program that the test below starts.
 #[test]
 fn child() {
@@ -578,7 +589,7 @@ fn child() {
     let before = threads();
     let watch = StopAfter::new(LARGE / 20);
     unpack(&installer, &contents, &work("stopped"), of(0, LARGE), &watch).unwrap_err();
-    assert_eq!(threads(), before, "a thread is left behind");
+    assert_eq!(threads_down_to(before), before, "a thread is left behind");
 
     let kept = unpack(&installer, &contents, &work("work"), of(0, LARGE), &Quiet).unwrap();
     assert_eq!((kept.len(), kept[0].size), (1, LARGE));
