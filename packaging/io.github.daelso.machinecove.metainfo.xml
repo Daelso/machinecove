@@ -47,6 +47,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.8.0" date="2026-12-31">
+      <description>
+        <p>Quiet sounds for moving, choosing and finished work, a shorter menu, and a page of its own for the settings.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-31">
       <description>
         <p>Install games from GOG's offline installers, together with their DLC, and add them to Steam.</p>
