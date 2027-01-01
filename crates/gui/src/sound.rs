@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 /// More than this never waits for the player. What does not fit is not heard.
 const QUEUE: usize = 4;
 
+/// How long the end of the program waits for the output to be let go.
+const PARTING: Duration = Duration::from_millis(150);
+
 /// What is worth a sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
@@ -56,6 +59,8 @@ type Start = Box<dyn Fn(Receiver<Cue>, Wanted)>;
 pub struct Sounds {
     start: Start,
     player: Option<(SyncSender<Cue>, Wanted)>,
+    /// The last player that had to stop. It may still be at it.
+    stopped: Option<Wanted>,
     is_on: bool,
     is_in_front: bool,
     pace: Pace,
@@ -78,7 +83,7 @@ impl Sounds {
     }
 
     fn with(is_on: bool, start: impl Fn(Receiver<Cue>, Wanted) + 'static) -> Self {
-        Self { start: Box::new(start), player: None, is_on, is_in_front: false, pace: Pace::default() }
+        Self { start: Box::new(start), player: None, stopped: None, is_on, is_in_front: false, pace: Pace::default() }
     }
 
     pub fn play(&mut self, moment: Moment) {
@@ -125,6 +130,17 @@ impl Sounds {
     fn hush(&mut self) {
         if let Some((_, wanted)) = self.player.take() {
             wanted.store(false, Ordering::Relaxed);
+            self.stopped = Some(wanted);
+        }
+    }
+
+    /// Before the program ends: lets the last sound fade and the output go, which only takes a moment.
+    pub fn finish(&mut self) {
+        self.hush();
+        let (Some(wanted), end) = (self.stopped.take(), Instant::now() + PARTING) else { return };
+        // The player and the library's thread both hold it until they are through.
+        while Arc::strong_count(&wanted) > 1 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -248,6 +264,31 @@ pub mod tests {
         sounds.play(Moment::Choose);
         sounds.play(Moment::Back);
         assert_eq!(ear.heard(), [Moment::Back]);
+    }
+
+    #[test]
+    fn the_end_waits_until_the_output_is_let_go_but_not_for_ever() {
+        let slow = |ms| {
+            let mut sounds = Sounds::with(true, move |cues, wanted| {
+                std::thread::spawn(move || {
+                    while cues.recv().is_ok() {}
+                    std::thread::sleep(Duration::from_millis(ms));
+                    drop(wanted);
+                });
+            });
+            sounds.front(true);
+            sounds.play(Moment::Choose);
+            sounds.front(false);
+            let start = Instant::now();
+            sounds.finish();
+            start.elapsed()
+        };
+        assert!(slow(60) >= Duration::from_millis(60));
+        let most = slow(3000);
+        assert!(most >= PARTING && most < Duration::from_secs(1), "{most:?}");
+        let start = Instant::now();
+        Sounds::none().finish();
+        assert!(start.elapsed() < Duration::from_millis(20), "there is nothing to wait for");
     }
 
     #[test]

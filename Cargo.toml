@@ -18,6 +18,8 @@ machinecove-gui = { path = "crates/gui" }
 machinecove-testkit = { path = "crates/testkit" }
 slint = "1.19"
 slint-build = "1.19"
+# Goes with one version of Slint only. Just for tests, and part of Slint's own dependencies anyway.
+i-slint-backend-testing = "=1.19.1"
 gilrs = "0.11"
 jiff = "0.2"
 saphyr-parser = "0.5"

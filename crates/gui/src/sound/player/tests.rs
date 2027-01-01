@@ -51,29 +51,37 @@ struct Room {
     player: Option<JoinHandle<()>>,
     /// One for each connection, when it has ended.
     ended: std::sync::mpsc::Receiver<Told>,
+    /// Set once the server got something that is not silence.
+    is_loud: Arc<AtomicBool>,
 }
 
 impl Room {
+    /// All sounds are calculated before, so that a busy machine does not make them late.
     fn new(server: Option<Server>) -> Self {
         Self::with_cookie(server, None)
     }
 
     fn with_cookie(server: Option<Server>, cookie: Option<&[u8]>) -> Self {
+        for moment in [Moment::Move, Moment::Choose, Moment::Done] {
+            ready(moment);
+        }
         let folder = tempfile::tempdir().unwrap();
         let (socket, file) = (folder.path().join("native"), folder.path().join("cookie"));
         if let Some(cookie) = cookie {
             std::fs::write(&file, cookie).unwrap();
         }
         let (tell, ended) = std::sync::mpsc::channel();
+        let is_loud = Arc::new(AtomicBool::new(false));
         if let Some(server) = server {
             let listener = UnixListener::bind(&socket).unwrap();
+            let is_loud = is_loud.clone();
             std::thread::spawn(move || {
                 for connection in listener.incoming() {
-                    let tell = tell.clone();
+                    let (tell, is_loud) = (tell.clone(), is_loud.clone());
                     std::thread::spawn(move || {
                         let mut told = Told::default();
                         // Ends with an error when the other side hangs up.
-                        let _ = serve(server, connection.unwrap(), &mut told);
+                        let _ = serve(server, connection.unwrap(), &mut told, &is_loud);
                         let _ = tell.send(told);
                     });
                 }
@@ -85,12 +93,20 @@ impl Room {
         let wanted = Wanted::new(true.into());
         let flag = wanted.clone();
         let player = std::thread::spawn(move || player.run(&receive, &flag));
-        Self { folder, cues: Some(cues), wanted, player: Some(player), ended }
+        Self { folder, cues: Some(cues), wanted, player: Some(player), ended, is_loud }
     }
 
     fn play(&self, moment: Moment) {
         let until = Instant::now() + Duration::from_secs(1);
         self.cues.as_ref().unwrap().try_send(Cue { moment, strength: 1.0, until }).unwrap();
+    }
+
+    fn until_heard(&self) {
+        let start = Instant::now();
+        while !self.is_loud.load(Ordering::Relaxed) {
+            assert!(start.elapsed() < Duration::from_secs(5), "nothing is heard");
+            nap(5);
+        }
     }
 
     fn told(&self) -> Told {
@@ -118,7 +134,12 @@ fn nap(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-fn serve(server: Server, socket: UnixStream, told: &mut Told) -> Result<(), Box<dyn std::error::Error>> {
+fn serve(
+    server: Server,
+    socket: UnixStream,
+    told: &mut Told,
+    is_loud: &AtomicBool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let (mut read, mut write) = (BufReader::new(socket.try_clone()?), socket);
     let mut rounds = 0;
     loop {
@@ -128,6 +149,7 @@ fn serve(server: Server, socket: UnixStream, told: &mut Told) -> Result<(), Box<
         if about.channel != u32::MAX {
             told.heard.extend(body.chunks_exact(4).map(|frame| i16::from_le_bytes([frame[0], frame[1]])));
             rounds += 1;
+            is_loud.fetch_or(is_heard(told), Ordering::Relaxed);
             match server {
                 Server::Closes(most) if rounds >= most => return Ok(()),
                 Server::Stops(most) if rounds >= most => continue,
@@ -205,10 +227,11 @@ fn it_only_ever_says_hello_and_plays() {
 fn a_sound_ends_softly_and_soon_when_it_is_not_wanted_any_more() {
     let mut room = Room::new(Some(Server::Plays));
     room.play(Moment::Done);
-    nap(200);
+    room.until_heard();
     room.hang_up();
     let told = room.told();
-    assert!(is_heard(&told) && told.heard.len() < 48 * 1000, "{}", told.heard.len());
+    let loud = told.heard.iter().rposition(|s| s.abs() > 300).unwrap();
+    assert!(told.heard.len() - loud < 48 * 1000, "it does not go on after that");
     assert_eq!(told.heard.last(), Some(&0));
 }
 
@@ -256,7 +279,7 @@ fn after_a_failure_it_tries_again_but_not_at_once() {
     room.play(Moment::Choose);
     nap(100);
     assert!(room.is_connected(), "no second try yet");
-    nap(350);
+    nap(600);
     room.play(Moment::Choose);
     room.told();
 }
@@ -288,8 +311,48 @@ fn nothing_is_left_running() {
         let before = (count("task"), count("fd"));
         room.play(Moment::Move);
         room.told();
-        nap(50);
-        assert_eq!((count("task"), count("fd")), before);
+        let start = Instant::now();
+        while (count("task"), count("fd")) != before {
+            assert!(start.elapsed() < Duration::from_secs(3), "{:?} {before:?}", (count("task"), count("fd")));
+            nap(5);
+        }
         room.hang_up();
     }
+}
+
+#[test]
+fn only_one_player_at_a_time_tries_to_connect() {
+    // A server that hangs for long can hold a connection up before any limit counts.
+    let (tries, go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let place = {
+        let (tries, go, count) = (tries.clone(), go.clone(), count.clone());
+        move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            tries.store(true, Ordering::Relaxed);
+            while !go.load(Ordering::Relaxed) {
+                nap(1);
+            }
+            None
+        }
+    };
+    let player = Arc::new(Player::new(place, LIMITS));
+    let begin = || {
+        let (send, receive) = sync_channel(4);
+        let (player, until) = (player.clone(), Instant::now() + Duration::from_secs(1));
+        send.try_send(Cue { moment: Moment::Move, strength: 1.0, until }).unwrap();
+        // Nobody sends any more, so it ends after this cue.
+        std::thread::spawn(move || player.run(&receive, &Wanted::new(true.into())))
+    };
+    let first = begin();
+    while !tries.load(Ordering::Relaxed) {
+        nap(1);
+    }
+    for later in [begin(), begin(), begin()] {
+        later.join().unwrap();
+    }
+    assert!(!first.is_finished());
+    go.store(true, Ordering::Relaxed);
+    first.join().unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 1);
 }

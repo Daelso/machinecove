@@ -155,9 +155,6 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     Timer::single_shot(Duration::from_millis(300), move || {
         if let Some(app) = weak.upgrade() {
             app.set_still(posing);
-            // From here on, the window tells when that changes.
-            let is_in_front = app.get_in_front();
-            with_window(|w| w.front(is_in_front));
         }
     });
 
@@ -175,6 +172,7 @@ fn open(pose: Pose, started: Instant) -> std::result::Result<(), Box<dyn std::er
     }
     let ready = Instant::now() + pose.ready();
     app.run()?;
+    with_window(Window::finish);
     report(started, ready, &frames.borrow());
     Ok(())
 }
@@ -270,4 +268,99 @@ fn report(started: Instant, ready: Instant, frames: &[Instant]) {
         at(0.99),
         gaps.last().copied().unwrap_or(0.0)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::platform::WindowEvent::{KeyPressed, WindowActiveChanged};
+
+    /// The window as it is drawn, but without a screen.
+    struct Front {
+        app: App,
+        told: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl Front {
+        fn new() -> Self {
+            i_slint_backend_testing::init_no_event_loop();
+            let app = App::new().unwrap();
+            let told = Rc::new(RefCell::new(Vec::new()));
+            let notes = told.clone();
+            app.on_fronted(move |is_in_front| notes.borrow_mut().push(is_in_front));
+            Self { app, told }
+        }
+
+        /// What the window has told since the last time.
+        fn told(&self) -> Vec<bool> {
+            slint::platform::update_timers_and_animations();
+            self.told.take()
+        }
+
+        fn activate(&self, is_active: bool) -> Vec<bool> {
+            self.app.window().dispatch_event(WindowActiveChanged(is_active));
+            self.told()
+        }
+
+        fn type_something(&self) -> Vec<bool> {
+            self.app.set_sheet_open(true);
+            self.app.set_typing(true);
+            self.app.invoke_start_typing("Ox".into());
+            self.told()
+        }
+
+        fn end_typing(&self) -> Vec<bool> {
+            self.app.set_typing(false);
+            self.app.invoke_stop_typing();
+            self.told()
+        }
+    }
+
+    #[test]
+    fn the_window_is_in_front_as_long_as_it_is_the_active_one() {
+        let front = Front::new();
+        assert!(!front.app.get_in_front() && front.told().is_empty(), "not before it is");
+        assert_eq!(front.activate(true), [true]);
+        assert_eq!(front.activate(false), [false]);
+        assert_eq!(front.activate(true), [true]);
+    }
+
+    #[test]
+    fn typing_does_not_change_which_window_is_in_front() {
+        let front = Front::new();
+        front.activate(true);
+        assert!(front.type_something().is_empty());
+        assert!(front.end_typing().is_empty());
+        front.type_something();
+        assert_eq!(front.activate(false), [false]);
+        assert_eq!(front.activate(true), [true], "such as after Steam's keyboard");
+        assert!(front.end_typing().is_empty());
+        assert_eq!(front.activate(false), [false]);
+    }
+
+    #[test]
+    fn a_controller_cannot_bring_a_window_in_the_background_to_the_front() {
+        let front = Front::new();
+        for _ in 0..2 {
+            assert!(front.type_something().is_empty());
+            assert!(front.end_typing().is_empty());
+            assert!(!front.app.get_in_front());
+            // The next time it was active before.
+            front.activate(true);
+            front.activate(false);
+        }
+        front.type_something();
+        front.end_typing();
+        assert_eq!(front.activate(true), [true]);
+    }
+
+    #[test]
+    fn only_the_window_in_front_gets_keys() {
+        // Typing began while it was behind, and then it came to the front.
+        let front = Front::new();
+        front.type_something();
+        front.activate(true);
+        front.app.window().dispatch_event(KeyPressed { text: "a".into() });
+        assert!(front.app.get_in_front());
+    }
 }

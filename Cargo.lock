@@ -3194,6 +3194,7 @@ version = "0.7.0"
 dependencies = [
  "clap",
  "gilrs",
+ "i-slint-backend-testing",
  "image",
  "jiff",
  "machinecove-core",

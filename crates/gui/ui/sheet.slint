@@ -46,14 +46,18 @@ export component Sheet inherits Rectangle {
     callback pointed(int);
     callback typed(string);
     callback left();
-    // While the user types, this has the keyboard.
-    out property <bool> has-keyboard: input.has-focus;
+    // The window came to the front, or went behind another one, while the user types.
+    callback activated();
+    callback deactivated();
+    // Typing has begun, which also gives the input the focus.
+    property <bool> begins;
 
     property <float> row-height: 72;
     background: Cove.deep;
 
     public function start-typing(text: string) {
         input.text = text;
+        root.begins = !input.has-focus;
         input.focus();
         input.select-all();
     }
@@ -121,7 +125,16 @@ export component Sheet inherits Rectangle {
                 single-line: true;
                 vertical-alignment: center;
                 accepted => { root.typed(self.text); }
+                changed has-focus => {
+                    if (!self.has-focus) {
+                        root.deactivated();
+                    } else if (!root.begins) {
+                        root.activated();
+                    }
+                    root.begins = false;
+                }
                 key-pressed(event) => {
+                    root.activated();
                     if (event.text == Key.Escape) {
                         root.left();
                         return accept;

@@ -296,11 +296,15 @@ impl Window {
     }
 
     fn save(&mut self, settings: Settings) {
+        self.keep(settings, Ask::Choose);
+    }
+
+    fn keep(&mut self, settings: Settings, ask: fn(Settings) -> Ask) {
         self.behind |= settings.folders != self.view.settings.folders;
         let looks_again = settings.lookups && !self.view.settings.lookups;
         self.sounds.turn(settings.sounds);
         self.view.settings = settings.clone();
-        self.session.ask(Ask::Choose(settings));
+        self.session.ask(ask(settings));
         if looks_again {
             // What could not be found before is worth another try.
             for entry in self.entries.iter().filter(|e| matches!(e.source, Source::Game { .. })) {
@@ -341,7 +345,7 @@ impl Window {
         if !self.view.settings.introduced {
             let mut settings = self.view.settings.clone();
             settings.introduced = true;
-            self.save(settings);
+            self.keep(settings, Ask::Keep);
         }
     }
 
@@ -504,9 +508,13 @@ impl Window {
 
     fn quit(&mut self) {
         self.is_over = true;
-        // The output is let go before anything else happens, such as a trip to Desktop Mode.
         self.sounds.front(false);
         let _ = slint::quit_event_loop();
+    }
+
+    /// The last thing before the program ends. So the output is free before Steam closes for a trip to Desktop Mode.
+    pub fn finish(&mut self) {
+        self.sounds.finish();
     }
 
     fn title_of(&self, key: &str) -> Option<String> {
@@ -1025,7 +1033,8 @@ impl Window {
                 self.drop_question();
                 // Before the folders are looked through, so that the new list has it. Made here, because the window
                 // saves what it has, and would write over a choice of the worker.
-                self.save(menu::choose(&self.view.settings, finished.place(), |c| c.include = Some(true)));
+                let settings = menu::choose(&self.view.settings, finished.place(), |c| c.include = Some(true));
+                self.keep(settings, Ask::Keep);
                 self.ask_about_installs(InstallsAsk::End(finished));
             }
             InstallsNews::End(finished) => {

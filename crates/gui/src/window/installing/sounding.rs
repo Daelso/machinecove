@@ -369,6 +369,35 @@ fn only_what_the_user_asked_for_fails_aloud() {
 }
 
 #[test]
+fn what_the_window_notes_by_itself_fails_in_silence() {
+    let world = World::new(&cave());
+    write(world.data().join("library.json"), "{").unwrap();
+    let (send, news) = sync_channel(0);
+    let session = Session::with(world.core(), move |news| drop(send.send(news)));
+    for ask in [Ask::Scan, Ask::Keep(world.settings()), Ask::Choose(world.settings())] {
+        session.ask(ask);
+    }
+    let endings: Vec<_> = notes(&news, 3).into_iter().map(|(_, ending)| ending).collect();
+    assert_eq!(endings, [Ending::Quietly, Ending::Quietly, Ending::Badly]);
+}
+
+#[test]
+fn an_install_has_one_sound_even_if_it_cannot_be_noted() {
+    let world = World::new(&cave());
+    let mut desk = world.at_the_installer();
+    desk.choose("Install");
+    desk.until_step("Putting the game in its place");
+    write(world.data().join("library.json"), "{").unwrap();
+    desk.ear.heard();
+    desk.until_over();
+    while let Ok(news) = desk.news.recv_timeout(Duration::from_millis(300)) {
+        desk.window.hear(news);
+    }
+    let heard = desk.ear.heard();
+    assert_eq!(heard, [Moment::Done], "{:#?}", desk.window.pages);
+}
+
+#[test]
 fn a_key_that_is_not_tried_has_not_failed() {
     let world = World::new(&cave());
     let (send, news) = sync_channel(0);

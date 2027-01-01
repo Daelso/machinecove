@@ -52,6 +52,8 @@ pub enum Ask {
     LookAgain,
     /// Keep the new choices and work out what they change.
     Choose(Settings),
+    /// The same for what the window notes by itself.
+    Keep(Settings),
     Do(Errand),
     Update,
     Install(u32),
@@ -277,7 +279,8 @@ impl Session {
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
-                let was_asked = !std::mem::take(&mut is_first) && !matches!(ask, Ask::LookAgain);
+                let is_by_itself = matches!(ask, Ask::LookAgain | Ask::Keep(_) | Ask::Keyboard);
+                let was_asked = !std::mem::take(&mut is_first) && !is_by_itself;
                 if let Err(e) = core.answer(ask, &news) {
                     let ending = if was_asked { Ending::Badly } else { Ending::Quietly };
                     news(News::Busy(None));
@@ -301,7 +304,7 @@ impl Session {
 
     pub fn ask(&self, ask: Ask) {
         // At once, and not after whatever the worker is busy with.
-        if let Ask::Choose(settings) = &ask {
+        if let Ask::Choose(settings) | Ask::Keep(settings) = &ask {
             self.lookups.turn(settings.lookups);
         }
         let is_work = match &ask {
@@ -459,7 +462,7 @@ impl Core {
         match ask {
             Ask::Scan => self.rescan(news)?,
             Ask::LookAgain => self.look(),
-            Ask::Choose(settings) => {
+            Ask::Choose(settings) | Ask::Keep(settings) => {
                 let same_folders = settings.folders == self.settings.folders;
                 settings.save(&here::settings_file(&self.data))?;
                 self.settings = settings;
@@ -1044,15 +1047,17 @@ impl Core {
                     count = cove.illustrate(&plan, &|_, _| {})?;
                 }
                 if plan.changes.is_empty() {
-                    only_pictures = Some(errand::pictures(count, count > 0 && cove.show(&games)));
+                    // That there is nothing to do is only an answer.
+                    let ending = if count > 0 { Ending::Well } else { Ending::Quietly };
+                    only_pictures = Some((errand::pictures(count, count > 0 && cove.show(&games)), ending));
                 }
             }
             Ok((state.mode == Mode::Gaming, only_pictures))
         })?;
-        if let Some(text) = pictures {
+        if let Some((text, ending)) = pictures {
             news(News::Busy(None));
             news(News::View(Box::new(self.view()?)));
-            news(News::Note { title: "Done".into(), text, ending: Ending::Well });
+            news(News::Note { title: "Done".into(), text, ending });
             return Ok(());
         }
         if gaming || here::started_by_steam() {

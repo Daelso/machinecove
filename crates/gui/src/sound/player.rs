@@ -73,6 +73,8 @@ pub struct Player {
     place: Box<dyn Fn() -> Option<Place> + Send + Sync>,
     limits: Limits,
     failed: Mutex<Option<Instant>>,
+    /// Held while one of them connects.
+    connects: Mutex<()>,
     has_told: AtomicBool,
 }
 
@@ -84,7 +86,13 @@ impl Default for Player {
 
 impl Player {
     fn new(place: impl Fn() -> Option<Place> + Send + Sync + 'static, limits: Limits) -> Self {
-        Self { place: Box::new(place), limits, failed: Mutex::default(), has_told: AtomicBool::new(false) }
+        Self {
+            place: Box::new(place),
+            limits,
+            failed: Mutex::default(),
+            connects: Mutex::default(),
+            has_told: AtomicBool::new(false),
+        }
     }
 
     /// Plays until nobody sends cues any more.
@@ -101,7 +109,9 @@ impl Player {
                         line = self.open(wanted);
                     }
                     if let Some(line) = &line {
-                        lock(&line.mixer).start(ready(cue.moment), cue.strength, cue.until);
+                        // First, because the library's thread would wait for the lock.
+                        let samples = ready(cue.moment);
+                        lock(&line.mixer).start(samples, cue.strength, cue.until);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -121,6 +131,8 @@ impl Player {
     }
 
     fn open(&self, wanted: &Wanted) -> Option<Line> {
+        // To connect can take for ever if the server hangs. Then that one waits, and no others with it.
+        let _only_one = self.connects.try_lock().ok()?;
         let is_early = |failed: Instant| failed.elapsed() < self.limits.retry;
         if lock(&self.failed).is_some_and(is_early) {
             return None;

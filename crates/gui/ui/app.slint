@@ -118,8 +118,9 @@ export component App inherits Window {
     out property <float> units-wide: root.width / u;
     out property <float> units-high: root.height / u;
 
-    // Nothing here has the keyboard while another window is in front.
-    out property <bool> in-front: keys.has-focus || sheet.has-keyboard;
+    // Whether this is the active window. That something here has the focus does not tell: it can also get that while
+    // another window is in front, such as when typing begins.
+    out property <bool> in-front;
     callback fronted(bool);
     callback resized();
     callback pressed(string) -> bool;
@@ -149,7 +150,15 @@ export component App inherits Window {
 
     forward-focus: keys;
     keys := FocusScope {
+        focus-gained(reason) => {
+            if (reason == FocusReason.window-activation) { root.in-front = true; }
+        }
+        focus-lost(reason) => {
+            if (reason == FocusReason.window-activation) { root.in-front = false; }
+        }
         key-pressed(event) => {
+            // Only the active window gets keys.
+            root.in-front = true;
             if (event.text == Key.UpArrow) { return root.pressed("up") ? accept : reject; }
             if (event.text == Key.DownArrow) { return root.pressed("down") ? accept : reject; }
             if (event.text == Key.LeftArrow) { return root.pressed("left") ? accept : reject; }
@@ -387,5 +396,8 @@ export component App inherits Window {
         pointed(i) => { root.row-pointed(i); }
         typed(text) => { root.typed(text); }
         left() => { root.back(); }
+        activated => { root.in-front = true; }
+        // At the end of typing, the focus only goes back to the rest of the window.
+        deactivated => { if (!keys.has-focus) { root.in-front = false; } }
     }
 }
