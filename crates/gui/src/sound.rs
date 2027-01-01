@@ -1,5 +1,6 @@
 //! Short, quiet sounds for what the user does, and for how work ended.
 
+mod mixer;
 mod notes;
 
 /// What is worth a sound.
